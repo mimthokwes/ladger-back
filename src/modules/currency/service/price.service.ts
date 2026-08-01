@@ -1,5 +1,5 @@
 import { redis } from "#config/redis.js";
-import { getOrSetCache } from "#utils/cache";
+// import { getOrSetCache } from "#utils/cache.js";
 import {
   fetchCryptoPrice,
   type CryptoPriceResult,
@@ -7,7 +7,7 @@ import {
 } from "./coingecko.service.js";
 import { fetchStockPrice, type StockPriceResult } from "./yahoo.service.js";
 
-const ONE_DAY_SECONDS = 86400;
+const ONE_DAY_SECONDS = 60 * 60 * 2;
 
 export type PriceType = "crypto" | "stock";
 export type PriceResult = CryptoPriceResult | StockPriceResult;

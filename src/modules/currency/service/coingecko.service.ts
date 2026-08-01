@@ -6,6 +6,7 @@ export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
 export interface CryptoPriceResult {
   symbol: string;
   price: number;
+  change24h: number | null;
   currency: Uppercase<SupportedCurrency>;
   source: "coingecko";
   fetchedAt: Date;
@@ -14,6 +15,8 @@ export interface CryptoPriceResult {
 interface CoinGeckoSimplePriceResponse {
   [coinId: string]: {
     [currency: string]: number;
+  } & {
+    [key: `${string}_24h_change`]: number;
   };
 }
 
@@ -24,17 +27,14 @@ export async function fetchCryptoPrice(
   const normalizedSymbol = symbol.toUpperCase();
 
   const symbolMap = await getSymbolToIdMap();
-  const coinEntry = symbolMap[normalizedSymbol];;
-  // console.log(symbolMap);
-  // console.log(coinEntry);
+  const coinEntry = symbolMap[normalizedSymbol];
 
   if (!coinEntry) {
     throw new Error("CRYPTO_SYMBOL_NOT_SUPPORTED");
   }
 
   const coinId = coinEntry.id;
-  // console.log(coinId);
-  const url = `https://api.coingecko.com/api/v3/simple/price?ids=${coinId}&vs_currencies=${currency}`;
+  const url = `https://api.coingecko.com/api/v3/simple/price?ids=${coinId}&vs_currencies=${currency}&include_24hr_change=true`;
 
   let response: Response;
   try {
@@ -50,6 +50,7 @@ export async function fetchCryptoPrice(
 
   const data = (await response.json()) as CoinGeckoSimplePriceResponse;
   const price = data[coinId]?.[currency];
+  const change24h = data[coinId]?.[`${currency}_24h_change`];
 
   if (typeof price !== "number") {
     throw new Error("CRYPTO_PRICE_FETCH_FAILED");
@@ -58,6 +59,7 @@ export async function fetchCryptoPrice(
   return {
     symbol: normalizedSymbol,
     price,
+    change24h: typeof change24h === "number" ? change24h : null,
     currency: currency.toUpperCase() as Uppercase<SupportedCurrency>,
     source: "coingecko",
     fetchedAt: new Date(),

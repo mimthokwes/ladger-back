@@ -9,11 +9,13 @@ interface CoinGeckoMarketCoin {
   id: string;
   symbol: string;
   name: string;
+  image: string;
 }
 
 export interface CoinEntry {
   id: string;
   name: string;
+  image: string;
 }
 
 async function buildSymbolToIdMap(): Promise<Record<string, CoinEntry>> {
@@ -35,7 +37,7 @@ async function buildSymbolToIdMap(): Promise<Record<string, CoinEntry>> {
     for (const coin of coins) {
       const symbol = coin.symbol.toUpperCase();
       if (!map[symbol]) {
-        map[symbol] = { id: coin.id, name: coin.name };
+        map[symbol] = { id: coin.id, name: coin.name, image: coin.image };
       }
     }
   }

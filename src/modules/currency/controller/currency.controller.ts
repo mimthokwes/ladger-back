@@ -60,6 +60,7 @@ export async function getCryptoSymbols(req: Request, res: Response) {
       symbol,
       id: entry.id,
       name: entry.name,
+      image: entry.image,
     }));
 
     return res.status(200).json({ symbols });
