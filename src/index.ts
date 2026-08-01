@@ -12,6 +12,7 @@ import adminRoute from "#modules/admin/routes/admin.route.js";
 import wealthRoutes from "#modules/wealth/routes/wealth.route.js";
 import investmentRoutes from "#modules/investment/routes/investment.routes.js";
 import currency from "#modules/currency/routes/currency.route.js";
+import documentRoutes from "#modules/documents/routes/documents.routes.js";
 
 dotenv.config({quiet: true});
 
@@ -29,6 +30,7 @@ app.use("/api/admin", adminRoute);
 app.use("/api/wealth", wealthRoutes);
 app.use("/api/investment", investmentRoutes);
 app.use("/api/currency", currency);
+app.use("/api/documents", documentRoutes);
 
 
 const PORT = process.env.PORT || 5000;

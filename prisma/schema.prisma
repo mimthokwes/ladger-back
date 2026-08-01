@@ -141,17 +141,28 @@ model InstrumentTx {
 // =========================================
 // DOCUMENTS
 // =========================================
+enum DocumentCategory {
+  FINANCIAL
+  PERSONAL
+  INVESTMENT
+  OTHER
+}
+
 model Document {
-  id               Int      @id @default(autoincrement())
-  userId           Int      @map("user_id")
-  title            String   @db.VarChar(255)
-  description      String?  @db.Text
-  originalFilename String   @map("original_filename") @db.VarChar(255)
-  storedFilename   String   @map("stored_filename") @db.VarChar(255)
-  filePath         String   @map("file_path") @db.VarChar(500)
-  uploadedAt       DateTime @default(now()) @map("uploaded_at")
+  id               Int              @id @default(autoincrement())
+  userId           Int              @map("user_id")
+  title            String           @db.VarChar(255)
+  description      String?          @db.Text
+  category         DocumentCategory
+  originalFilename String           @map("original_filename") @db.VarChar(255)
+  storedFilename   String           @map("stored_filename") @db.VarChar(255)
+  filePath         String           @map("file_path") @db.VarChar(500)
+  mimeType         String           @map("mime_type") @db.VarChar(100)
+  size             Int
+  uploadedAt       DateTime         @default(now()) @map("uploaded_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("documents")
 }
+
