@@ -63,3 +63,16 @@ export async function updateUser(userId: number, input: UpdateUserInput) {
 
   return { user: { id: user.id, name: user.name, email: user.email, role: user.role } };
 }
+
+export async function getMeService(userId:number) {
+  return prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        // Never select the password field here
+      },
+    });
+}

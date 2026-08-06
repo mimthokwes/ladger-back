@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { registerSchema, loginSchema,updateSchema } from "../validation/auth.validation.js";
-import { registerUser, loginUser,updateUser } from "../service/auth.service.js";
+import { registerUser, loginUser,updateUser, getMeService } from "../service/auth.service.js";
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
@@ -48,6 +48,23 @@ export async function login(req: Request, res: Response) {
   }
 }
 
+export async function getMe(req: Request, res: Response) {
+  const userId = req.userId as number;
+
+  try {
+    const user = await getMeService(userId);
+
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    return res.status(200).json({ user });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+}
+
 export async function updateProfile(req: Request, res: Response) {
   const userId = req.userId as number; 
 
@@ -65,6 +82,6 @@ export async function updateProfile(req: Request, res: Response) {
   }
 }
 export async function logout(_req: Request, res: Response) {
-  res.clearCookie("token", COOKIE_OPTIONS);
+  res.clearCookie("token-ledger", COOKIE_OPTIONS);
   return res.status(200).json({ message: "Logged out" });
 }
