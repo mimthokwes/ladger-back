@@ -1,58 +1,75 @@
 import { redis } from "#config/redis.js";
-// import { getOrSetCache } from "#utils/cache.js";
 import {
   fetchCryptoPrice,
   type CryptoPriceResult,
   type SupportedCurrency,
 } from "./coingecko.service.js";
-import { fetchStockPrice, type StockPriceResult } from "./yahoo.service.js";
+import {
+  fetchStockPrice,
+  searchStockSymbol,
+  type StockPriceResult,
+  type StockSearchResult,
+} from "./yahoo.service.js";
 
 const ONE_DAY_SECONDS = 60 * 60 * 2;
 
 export type PriceType = "crypto" | "stock";
 export type PriceResult = CryptoPriceResult | StockPriceResult;
 
-function priceCacheKey(
-  type: PriceType,
-  symbol: string,
-  currency: string,
-): string {
-  return `price:current:${type}:${symbol.toUpperCase()}:${currency.toLowerCase()}`;
+function priceCacheKey(type: PriceType, symbol: string, currency: string): string {
+  // Stock currency is intrinsic to the resolved ticker (IDR for .JK, USD for
+  // US tickers, JPY for .T, etc.) — not a user choice like crypto — so it's
+  // left out of the cache key to keep one entry per symbol regardless of
+  // what currency Yahoo happens to return.
+  if (type === "stock") {
+    return `price:current:stock:${symbol.toUpperCase()}`;
+  }
+  return `price:current:crypto:${symbol.toUpperCase()}:${currency.toLowerCase()}`;
 }
 
 export async function refreshPrice(
   type: PriceType,
   symbol: string,
-  currency: SupportedCurrency = "idr",
+  currency: SupportedCurrency = "idr"
 ): Promise<PriceResult> {
-  // Stock prices always come in IDR (IDX-listed only) — currency choice only applies to crypto.
-  const cachedPrice = await redis.get(priceCacheKey(type, symbol, currency));
+  const cacheKey = priceCacheKey(type, symbol, currency);
+  const cachedPrice = await redis.get(cacheKey);
 
-  let result;
   if (cachedPrice) {
-    // console.log("REDIS RUNNING!!!")
     return JSON.parse(cachedPrice) as PriceResult;
-  } else {
-    const result1: PriceResult =
-      type === "crypto"
-        ? await fetchCryptoPrice(symbol, currency)
-        : await fetchStockPrice(symbol);
-
-    // console.log("system running !!!")
-    result = result1;
   }
 
-  // console.log("result :",result);
-  const cacheKey = priceCacheKey(
-    type,
-    symbol,
-    type === "crypto" ? currency : "idr",
-  );
-  // console.log("cachekey :", cacheKey);
+  const result: PriceResult =
+    type === "crypto"
+      ? await fetchCryptoPrice(symbol, currency)
+      : await fetchStockPrice(symbol);
 
   await redis.set(cacheKey, JSON.stringify(result), "EX", ONE_DAY_SECONDS);
-  // console.log(result)
 
   return result;
 }
 
+/**
+ * Resolve a stock by company name (e.g. "Toyota") instead of an exact ticker.
+ * If there's exactly one match, the price is fetched (through the same cache
+ * as refreshPrice) and returned directly. If there are multiple matches
+ * (company listed on more than one exchange), the caller must let the user
+ * pick one and then call refreshPrice("stock", chosenSymbol).
+ */
+export async function resolveStockPrice(query: string): Promise<{
+  matches: StockSearchResult[];
+  result: StockPriceResult | null;
+}> {
+  const matches = await searchStockSymbol(query);
+
+  if (matches.length === 0) {
+    return { matches: [], result: null };
+  }
+
+  if (matches.length === 1) {
+    const result = (await refreshPrice("stock", matches[0].symbol)) as StockPriceResult;
+    return { matches, result };
+  }
+
+  return { matches, result: null };
+}

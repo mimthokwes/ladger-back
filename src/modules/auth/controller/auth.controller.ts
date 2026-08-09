@@ -1,7 +1,16 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { registerSchema, loginSchema,updateSchema } from "../validation/auth.validation.js";
-import { registerUser, loginUser,updateUser, getMeService } from "../service/auth.service.js";
+import {
+  registerSchema,
+  loginSchema,
+  updateSchema,
+} from "../validation/auth.validation.js";
+import {
+  registerUser,
+  loginUser,
+  updateUser,
+  getMeService,
+} from "../service/auth.service.js";
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
@@ -58,6 +67,7 @@ export async function getMe(req: Request, res: Response) {
       return res.status(404).json({ error: "User not found" });
     }
 
+    res.set("Cache-Control", "no-cache");
     return res.status(200).json({ user });
   } catch (err) {
     console.error(err);
@@ -66,7 +76,7 @@ export async function getMe(req: Request, res: Response) {
 }
 
 export async function updateProfile(req: Request, res: Response) {
-  const userId = req.userId as number; 
+  const userId = req.userId as number;
 
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) {
