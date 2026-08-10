@@ -1,12 +1,24 @@
-// src/modules/admin/admin.route.ts
+// src/modules/admin/routes/admin.route.ts
 import { Router } from "express";
 import { authenticate } from "#middlewares/auth.middleware.js";
 import { requireAdmin } from "#middlewares/require-admin.middleware.js";
-import { updateUserById, listUsers } from "../controller/admin.controller.js";
+import {
+  listUsers,
+  getStats,
+  downloadBackup,
+  updateUserById,
+  deleteUser,
+} from "../controller/admin.controller.js";
 
 const router = Router();
 
-router.get("/users", authenticate, requireAdmin, listUsers);
-router.put("/users/:id", authenticate, requireAdmin, updateUserById);
+// All admin routes require authentication and admin role
+router.use(authenticate, requireAdmin);
+
+router.get("/stats", getStats);
+router.get("/backup", downloadBackup);
+router.get("/users", listUsers);
+router.put("/users/:id", updateUserById);
+router.delete("/users/:id", deleteUser);
 
 export default router;

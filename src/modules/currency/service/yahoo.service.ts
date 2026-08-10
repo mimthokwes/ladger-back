@@ -21,6 +21,8 @@ export interface StockSearchResult {
 export interface StockPriceResult {
   symbol: string;
   resolvedTicker: string; // actual ticker used to fetch the quote, e.g. "AAPL" or "BBCA.JK"
+  name?: string;
+  exchange?: string;
   price: number;
   change24h: number | null;
   changePercent24h: number | null;
@@ -62,31 +64,37 @@ async function tryQuote(ticker: string): Promise<YahooQuoteResult | null> {
  * and not the exact ticker (e.g. "7203.T").
  */
 export async function searchStockSymbol(query: string): Promise<StockSearchResult[]> {
-  const result = await yahooFinance.search(query);
+  try {
+    const result = await yahooFinance.search(query);
 
-  return result.quotes
-    .filter((q) => "symbol" in q && (q as { quoteType?: string }).quoteType === "EQUITY")
-    .map((q) => {
-      const item = q as unknown as Record<string, unknown>;
+    return result.quotes
+      .filter((q) => "symbol" in q && (q as any).symbol)
+      .map((q) => {
+        const item = q as unknown as Record<string, unknown>;
 
-      const symbol = String(item.symbol ?? "");
-      const name = String(item.shortname ?? item.longname ?? symbol);
-      const exchange = String(item.exchange ?? "UNKNOWN");
-      const type = String(item.quoteType ?? "UNKNOWN");
+        const symbol = String(item.symbol ?? "");
+        const name = String(item.shortname ?? item.longname ?? symbol);
+        const exchange = String(item.exchange ?? "GLOBAL");
+        const type = String(item.quoteType ?? "ASSET");
 
-      return { symbol, name, exchange, type };
-    });
+        return { symbol, name, exchange, type };
+      });
+  } catch (err) {
+    console.error("searchStockSymbol error:", err);
+    return [];
+  }
 }
 
 /**
  * Resolution strategy for a raw symbol string:
- * 1. If it already has an exchange suffix (e.g. "7203.T", "BBCA.JK"), use it as-is.
+ * 1. If it already has an exchange suffix (e.g. "7203.T", "BBCA.JK", "BTC-USD"), use it as-is.
  * 2. Otherwise, try it as a global ticker first (e.g. "AAPL", "TSLA").
- * 3. If that fails, fall back to the Indonesian exchange by appending ".JK".
+ * 3. If that fails, try it as crypto on Yahoo ("BTC-USD", "ETH-USD").
+ * 4. If that fails, fall back to the Indonesian exchange by appending ".JK".
  */
 export async function fetchStockPrice(symbol: string): Promise<StockPriceResult> {
   const normalizedSymbol = symbol.toUpperCase();
-  const alreadyHasSuffix = normalizedSymbol.includes(".");
+  const alreadyHasSuffix = normalizedSymbol.includes(".") || normalizedSymbol.includes("-");
 
   let resolvedTicker = normalizedSymbol;
   let quote: YahooQuoteResult | null = null;
@@ -94,10 +102,25 @@ export async function fetchStockPrice(symbol: string): Promise<StockPriceResult>
   if (alreadyHasSuffix) {
     quote = await tryQuote(normalizedSymbol);
   } else {
+    // 1. Try global stock ticker
     quote = await tryQuote(normalizedSymbol);
+
+    // 2. Try crypto ticker with -USD
     if (!quote) {
-      resolvedTicker = `${normalizedSymbol}.JK`;
-      quote = await tryQuote(resolvedTicker);
+      const cryptoTicker = `${normalizedSymbol}-USD`;
+      quote = await tryQuote(cryptoTicker);
+      if (quote) {
+        resolvedTicker = cryptoTicker;
+      }
+    }
+
+    // 3. Try Indonesian Stock Exchange ticker with .JK
+    if (!quote) {
+      const jkTicker = `${normalizedSymbol}.JK`;
+      quote = await tryQuote(jkTicker);
+      if (quote) {
+        resolvedTicker = jkTicker;
+      }
     }
   }
 
@@ -110,6 +133,8 @@ export async function fetchStockPrice(symbol: string): Promise<StockPriceResult>
   return {
     symbol: normalizedSymbol,
     resolvedTicker,
+    name: (quote.shortName as string) ?? (quote.longName as string) ?? normalizedSymbol,
+    exchange: (quote.exchange as string) ?? (resolvedTicker.endsWith(".JK") ? "IDX" : "GLOBAL"),
     price: quote.regularMarketPrice as number,
     change24h:
       typeof quote.regularMarketChange === "number" ? quote.regularMarketChange : null,

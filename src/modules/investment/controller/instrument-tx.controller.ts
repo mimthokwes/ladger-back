@@ -10,6 +10,7 @@ import {
   getInstrumentTxById,
   updateInstrumentTx,
   deleteInstrumentTx,
+  getRecentUserTransactions,
 } from "../service/instrument-tx.service.js";
 
 export async function create(req: Request, res: Response) {
@@ -132,6 +133,17 @@ export async function remove(req: Request, res: Response) {
     if (err instanceof Error && err.message === "FORBIDDEN") {
       return res.status(403).json({ error: "You don't have access to this transaction" });
     }
+    console.error(err);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+}
+
+export async function listRecent(req: Request, res: Response) {
+  const userId = req.userId as number;
+  try {
+    const transactions = await getRecentUserTransactions(userId);
+    return res.status(200).json({ transactions });
+  } catch (err) {
     console.error(err);
     return res.status(500).json({ error: "Internal server error" });
   }

@@ -20,7 +20,6 @@ export async function getOrSetCache<T>(
   const fresh = await fetcher();
 
   await redis.set(key, JSON.stringify(fresh), "EX", ttlSeconds);
-  console.log("REDIS RUNNING!!!")
 
   return fresh;
 }

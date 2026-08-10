@@ -4,7 +4,7 @@ import { getCryptoPrice, getCryptoSymbols } from "../controller/crypto.controlle
 
 const router = Router();
 
-router.get("/crypto/symbols", authenticate, getCryptoSymbols);
-router.get("/crypto/:symbol", authenticate, getCryptoPrice);
+router.get("/crypto/symbols", getCryptoSymbols);
+router.get("/crypto/:symbol", getCryptoPrice);
 
 export default router;

@@ -23,7 +23,7 @@ export async function registerUser(input: RegisterInput) {
 
   const token = signToken({ userId: user.id, role: user.role });
 
-  return { user: { id: user.id, name: user.name, email: user.email }, token };
+  return { user: { id: user.id, name: user.name, email: user.email, role: user.role }, token };
 }
 
 export async function loginUser(input: LoginInput) {
@@ -39,7 +39,7 @@ export async function loginUser(input: LoginInput) {
 
   const token = signToken({ userId: user.id, role: user.role });
 
-  return { user: { id: user.id, name: user.name, email: user.email }, token };
+  return { user: { id: user.id, name: user.name, email: user.email, role: user.role }, token };
 }
 
 export async function updateUser(userId: number, input: UpdateUserInput) {
@@ -56,8 +56,8 @@ export async function updateUser(userId: number, input: UpdateUserInput) {
   const user = await prisma.user.update({
     where: { id: userId },
     data: {
-      name: input.name,
-      passwordHash,
+      ...(input.name ? { name: input.name } : {}),
+      ...(passwordHash ? { passwordHash } : {}),
     },
   });
 

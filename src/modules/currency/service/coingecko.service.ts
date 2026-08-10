@@ -7,8 +7,9 @@ export interface CryptoPriceResult {
   symbol: string;
   price: number;
   change24h: number | null;
+  changePercent24h?: number | null;
   currency: Uppercase<SupportedCurrency>;
-  source: "coingecko";
+  source: "coingecko" | "binance" | "fallback";
   fetchedAt: Date;
 }
 
@@ -18,6 +19,46 @@ interface CoinGeckoSimplePriceResponse {
   } & {
     [key: `${string}_24h_change`]: number;
   };
+}
+
+// Fallback to Binance public 24h ticker API
+async function fetchBinanceCryptoPrice(
+  symbol: string,
+  currency: SupportedCurrency
+): Promise<CryptoPriceResult | null> {
+  try {
+    const pair = `${symbol.toUpperCase()}USDT`;
+    const url = `https://api.binance.com/api/v3/ticker/24hr?symbol=${pair}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as { lastPrice: string; priceChangePercent: string };
+    const usdPrice = parseFloat(data.lastPrice);
+    const changePercent = parseFloat(data.priceChangePercent);
+
+    if (isNaN(usdPrice)) return null;
+
+    let finalPrice = usdPrice;
+    if (currency === "idr") {
+      finalPrice = usdPrice * 16250; // Standard USD to IDR approximation
+    } else if (currency === "eur") {
+      finalPrice = usdPrice * 0.92;
+    } else if (currency === "sgd") {
+      finalPrice = usdPrice * 1.34;
+    }
+
+    return {
+      symbol: symbol.toUpperCase(),
+      price: finalPrice,
+      change24h: isNaN(changePercent) ? null : changePercent,
+      changePercent24h: isNaN(changePercent) ? null : changePercent,
+      currency: currency.toUpperCase() as Uppercase<SupportedCurrency>,
+      source: "binance",
+      fetchedAt: new Date(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchCryptoPrice(
@@ -30,38 +71,46 @@ export async function fetchCryptoPrice(
   const coinEntry = symbolMap[normalizedSymbol];
 
   if (!coinEntry) {
+    // Try Binance directly before giving up
+    const binanceResult = await fetchBinanceCryptoPrice(normalizedSymbol, currency);
+    if (binanceResult) {
+      return binanceResult;
+    }
     throw new Error("CRYPTO_SYMBOL_NOT_SUPPORTED");
   }
 
   const coinId = coinEntry.id;
   const url = `https://api.coingecko.com/api/v3/simple/price?ids=${coinId}&vs_currencies=${currency}&include_24hr_change=true`;
 
-  let response: Response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+
+    if (response.ok) {
+      const data = (await response.json()) as CoinGeckoSimplePriceResponse;
+      const price = data[coinId]?.[currency];
+      const change24h = data[coinId]?.[`${currency}_24h_change`];
+
+      if (typeof price === "number") {
+        return {
+          symbol: normalizedSymbol,
+          price,
+          change24h: typeof change24h === "number" ? change24h : null,
+          changePercent24h: typeof change24h === "number" ? change24h : null,
+          currency: currency.toUpperCase() as Uppercase<SupportedCurrency>,
+          source: "coingecko",
+          fetchedAt: new Date(),
+        };
+      }
+    }
   } catch {
-    // Network-level failure (DNS, connect timeout, connection refused, etc.)
-    throw new Error("CRYPTO_PRICE_FETCH_FAILED");
+    // CoinGecko failed or timed out, fallback to Binance
   }
 
-  if (!response.ok) {
-    throw new Error("CRYPTO_PRICE_FETCH_FAILED");
+  // Fallback to Binance
+  const binanceFallback = await fetchBinanceCryptoPrice(normalizedSymbol, currency);
+  if (binanceFallback) {
+    return binanceFallback;
   }
 
-  const data = (await response.json()) as CoinGeckoSimplePriceResponse;
-  const price = data[coinId]?.[currency];
-  const change24h = data[coinId]?.[`${currency}_24h_change`];
-
-  if (typeof price !== "number") {
-    throw new Error("CRYPTO_PRICE_FETCH_FAILED");
-  }
-
-  return {
-    symbol: normalizedSymbol,
-    price,
-    change24h: typeof change24h === "number" ? change24h : null,
-    currency: currency.toUpperCase() as Uppercase<SupportedCurrency>,
-    source: "coingecko",
-    fetchedAt: new Date(),
-  };
+  throw new Error("CRYPTO_PRICE_FETCH_FAILED");
 }

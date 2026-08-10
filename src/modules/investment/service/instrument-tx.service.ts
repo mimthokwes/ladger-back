@@ -100,3 +100,16 @@ export async function deleteInstrumentTx(userId: number, txId: number): Promise<
 
   await redis.del(transactionsCacheKey(existingTx.instrumentId));
 }
+
+export async function getRecentUserTransactions(userId: number, limit = 20) {
+  return prisma.instrumentTx.findMany({
+    where: {
+      instrument: { userId },
+    },
+    include: {
+      instrument: true,
+    },
+    orderBy: { transactionDate: "desc" },
+    take: limit,
+  });
+}

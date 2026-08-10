@@ -14,6 +14,7 @@ import investmentRoutes from "#modules/investment/routes/investment.routes.js";
 import cryptoRoutes from "#modules/currency/routes/crypto.routes.js";
 import stockRoutes from "#modules/currency/routes/stock.routes.js";
 import documentRoutes from "#modules/documents/routes/documents.routes.js";
+import healthRoutes from "#modules/health/routes/health.routes.js";
 
 dotenv.config({quiet: true});
 
@@ -33,6 +34,7 @@ app.use("/api/investment", investmentRoutes);
 app.use("/api/currency", cryptoRoutes);
 app.use("/api/currency", stockRoutes);
 app.use("/api/documents", documentRoutes);
+app.use("/api/health", healthRoutes);
 
 
 const PORT = process.env.PORT || 5000;

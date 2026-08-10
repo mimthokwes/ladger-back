@@ -5,8 +5,8 @@ import { getStockPrice, searchStock, resolveStock } from "../controller/stock.co
 const router = Router();
 
 // More specific paths must come before the ":symbol" catch-all
-router.get("/stock/search", authenticate, searchStock);
-router.get("/stock/resolve", authenticate, resolveStock);
-router.get("/stock/:symbol", authenticate, getStockPrice);
+router.get("/stock/search", searchStock);
+router.get("/stock/resolve", resolveStock);
+router.get("/stock/:symbol", getStockPrice);
 
 export default router;

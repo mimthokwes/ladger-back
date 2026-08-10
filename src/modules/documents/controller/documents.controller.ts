@@ -12,6 +12,7 @@ import {
   deleteDocumentForUser,
 } from "../service/documents.service.js";
 import { resolveAbsoluteDocumentPath } from "#utils/storage.util.js";
+import { encryptFileInPlace, readDecryptedFile } from "#utils/crypto.util.js";
 
 export async function uploadDocument(req: Request, res: Response) {
   if (!req.file) {
@@ -25,8 +26,12 @@ export async function uploadDocument(req: Request, res: Response) {
 
   const userId = req.userId as number;
   const { storedFilename, relativePath } = (req as any).documentUpload;
+  const absolutePath = resolveAbsoluteDocumentPath(relativePath);
 
   try {
+    // Encrypt file on disk at-rest using AES-256-GCM
+    await encryptFileInPlace(absolutePath);
+
     const document = await createDocument({
       ...parsed.data,
       userId,
@@ -97,7 +102,16 @@ export async function downloadDocument(req: Request, res: Response) {
     }
 
     const absolutePath = resolveAbsoluteDocumentPath(document.filePath);
-    return res.download(absolutePath, document.originalFilename);
+    const decryptedBuffer = await readDecryptedFile(absolutePath);
+
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${encodeURIComponent(document.originalFilename)}"`
+    );
+    res.setHeader("Content-Type", document.mimeType || "application/octet-stream");
+    res.setHeader("Content-Length", decryptedBuffer.length);
+
+    return res.send(decryptedBuffer);
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: "Internal server error" });

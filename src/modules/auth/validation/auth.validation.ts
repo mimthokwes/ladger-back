@@ -11,10 +11,14 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-export const updateSchema = z.object({
-  name: z.string().min(2).max(255),
-  password: z.string().min(8).max(72),
-})
+export const updateSchema = z
+  .object({
+    name: z.string().min(2).max(255).optional(),
+    password: z.string().min(8).max(72).optional(),
+  })
+  .refine((data) => data.name !== undefined || data.password !== undefined, {
+    message: "At least one of name or password must be provided",
+  });
 
 
 export type RegisterInput = z.infer<typeof registerSchema>;

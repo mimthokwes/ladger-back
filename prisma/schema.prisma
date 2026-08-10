@@ -28,11 +28,14 @@ model User {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  wealthCategories WealthCategory[]
-  wealthSnapshots  WealthSnapshot[]
-  monthlyCashflows MonthlyCashflow[]
-  instruments      Instrument[]
-  documents        Document[]
+  wealthCategories   WealthCategory[]
+  wealthSnapshots    WealthSnapshot[]
+  monthlyCashflows   MonthlyCashflow[]
+  instruments        Instrument[]
+  documents          Document[]
+  healthProfile      HealthProfile?
+  healthLogs         HealthLog[]
+  healthObligations  HealthObligation[]
 
   @@map("users")
 }
@@ -166,3 +169,65 @@ model Document {
   @@map("documents")
 }
 
+// =========================================
+// HEALTH PROFILE
+// =========================================
+model HealthProfile {
+  id              Int       @id @default(autoincrement())
+  userId          Int       @unique @map("user_id")
+  birthDate       DateTime? @map("birth_date") @db.Date
+  gender          String?   @db.VarChar(20)
+  bloodType       String?   @map("blood_type") @db.VarChar(10)
+  heightCm        Decimal   @default(170) @map("height_cm") @db.Decimal(6, 2)
+  weightKg        Decimal   @default(65) @map("weight_kg") @db.Decimal(6, 2)
+  targetWeightKg  Decimal?  @map("target_weight_kg") @db.Decimal(6, 2)
+  allergies       String?   @db.Text
+  notes           String?   @db.Text
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("health_profiles")
+}
+
+// =========================================
+// HEALTH LOGS (Riwayat Berat & BMI)
+// =========================================
+model HealthLog {
+  id            Int      @id @default(autoincrement())
+  userId        Int      @map("user_id")
+  loggedAt      DateTime @default(now()) @map("logged_at")
+  weightKg      Decimal  @map("weight_kg") @db.Decimal(6, 2)
+  heightCm      Decimal  @map("height_cm") @db.Decimal(6, 2)
+  bmi           Decimal  @db.Decimal(5, 2)
+  bloodPressure String?  @map("blood_pressure") @db.VarChar(20)
+  heartRate     Int?     @map("heart_rate")
+  notes         String?  @db.Text
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("health_logs")
+}
+
+// =========================================
+// HEALTH OBLIGATIONS & HABITS
+// =========================================
+model HealthObligation {
+  id             Int       @id @default(autoincrement())
+  userId         Int       @map("user_id")
+  title          String    @db.VarChar(255)
+  category       String    @default("routine") @db.VarChar(50) // routine, appointment, habit, medical
+  frequency      String    @default("once") @db.VarChar(50)    // once, daily, weekly, monthly, yearly
+  targetCount    Int       @default(1) @map("target_count")
+  completedCount Int       @default(0) @map("completed_count")
+  dueDate        DateTime? @map("due_date") @db.Date
+  isCompleted    Boolean   @default(false) @map("is_completed")
+  completedAt    DateTime? @map("completed_at")
+  notes          String?   @db.Text
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("health_obligations")
+}
