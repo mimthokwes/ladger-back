@@ -1,4 +1,4 @@
-import { Role } from "@prisma/client";
+import { Role } from "#db/schema.js";
 
 declare global {
   namespace Express {

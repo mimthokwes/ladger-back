@@ -1,6 +1,7 @@
 // src/modules/health/services/health.service.ts
-import { prisma } from "#config/db.js";
-import { Prisma } from "@prisma/client";
+import { eq, and, asc, desc } from "drizzle-orm";
+import { db } from "#config/db.js";
+import { healthProfiles, healthLogs, healthObligations } from "#db/schema.js";
 
 export interface BMIEvaluation {
   bmi: number;
@@ -106,18 +107,23 @@ export function calculateBirthdayDetails(birthDate: Date | null): {
 export const healthService = {
   // ── Profile ──────────────────────────────────────────────────────────────
   getProfile: async (userId: number) => {
-    let profile = await prisma.healthProfile.findUnique({
-      where: { userId },
+    let profile = await db.query.healthProfiles.findFirst({
+      where: eq(healthProfiles.userId, userId),
     });
 
     if (!profile) {
-      profile = await prisma.healthProfile.create({
-        data: {
-          userId,
-          heightCm: new Prisma.Decimal(170),
-          weightKg: new Prisma.Decimal(65),
-        },
+      const [result] = await db.insert(healthProfiles).values({
+        userId,
+        heightCm: "170.00",
+        weightKg: "65.00",
       });
+      profile = await db.query.healthProfiles.findFirst({
+        where: eq(healthProfiles.id, result.insertId),
+      });
+    }
+
+    if (!profile) {
+      throw new Error("PROFILE_CREATION_FAILED");
     }
 
     const weight = Number(profile.weightKg);
@@ -150,40 +156,46 @@ export const healthService = {
   ) => {
     const bmiEval = calculateBMI(data.weightKg, data.heightCm);
 
-    const profile = await prisma.healthProfile.upsert({
-      where: { userId },
-      create: {
-        userId,
-        birthDate: data.birthDate ? new Date(data.birthDate) : null,
-        gender: data.gender || null,
-        bloodType: data.bloodType || null,
-        heightCm: new Prisma.Decimal(data.heightCm),
-        weightKg: new Prisma.Decimal(data.weightKg),
-        targetWeightKg: data.targetWeightKg ? new Prisma.Decimal(data.targetWeightKg) : null,
-        allergies: data.allergies || null,
-        notes: data.notes || null,
-      },
-      update: {
-        birthDate: data.birthDate ? new Date(data.birthDate) : null,
-        gender: data.gender || null,
-        bloodType: data.bloodType || null,
-        heightCm: new Prisma.Decimal(data.heightCm),
-        weightKg: new Prisma.Decimal(data.weightKg),
-        targetWeightKg: data.targetWeightKg ? new Prisma.Decimal(data.targetWeightKg) : null,
-        allergies: data.allergies || null,
-        notes: data.notes || null,
-      },
+    const existingProfile = await db.query.healthProfiles.findFirst({
+      where: eq(healthProfiles.userId, userId),
     });
 
+    const profileValues = {
+      userId,
+      birthDate: data.birthDate ? new Date(data.birthDate) : null,
+      gender: data.gender || null,
+      bloodType: data.bloodType || null,
+      heightCm: data.heightCm.toFixed(2),
+      weightKg: data.weightKg.toFixed(2),
+      targetWeightKg: data.targetWeightKg ? data.targetWeightKg.toFixed(2) : null,
+      allergies: data.allergies || null,
+      notes: data.notes || null,
+    };
+
+    if (existingProfile) {
+      await db
+        .update(healthProfiles)
+        .set(profileValues)
+        .where(eq(healthProfiles.userId, userId));
+    } else {
+      await db.insert(healthProfiles).values(profileValues);
+    }
+
+    const profile = await db.query.healthProfiles.findFirst({
+      where: eq(healthProfiles.userId, userId),
+    });
+
+    if (!profile) {
+      throw new Error("PROFILE_UPDATE_FAILED");
+    }
+
     // Auto-create initial health log entry for weight history
-    await prisma.healthLog.create({
-      data: {
-        userId,
-        weightKg: new Prisma.Decimal(data.weightKg),
-        heightCm: new Prisma.Decimal(data.heightCm),
-        bmi: new Prisma.Decimal(bmiEval.bmi),
-        notes: "Pembaruan profil berat badan",
-      },
+    await db.insert(healthLogs).values({
+      userId,
+      weightKg: data.weightKg.toFixed(2),
+      heightCm: data.heightCm.toFixed(2),
+      bmi: bmiEval.bmi.toFixed(2),
+      notes: "Pembaruan profil berat badan",
     });
 
     const bday = calculateBirthdayDetails(profile.birthDate);
@@ -200,9 +212,9 @@ export const healthService = {
 
   // ── Health Logs (Riwayat Timbangan & BMI) ──────────────────────────────────
   getLogs: async (userId: number) => {
-    const logs = await prisma.healthLog.findMany({
-      where: { userId },
-      orderBy: { loggedAt: "asc" },
+    const logs = await db.query.healthLogs.findMany({
+      where: eq(healthLogs.userId, userId),
+      orderBy: [asc(healthLogs.loggedAt)],
     });
 
     return logs.map((l) => ({
@@ -227,38 +239,53 @@ export const healthService = {
     // Get current height from profile if not passed
     let height = data.heightCm;
     if (!height) {
-      const profile = await prisma.healthProfile.findUnique({ where: { userId } });
+      const profile = await db.query.healthProfiles.findFirst({
+        where: eq(healthProfiles.userId, userId),
+      });
       height = profile ? Number(profile.heightCm) : 170;
     }
 
     const bmiEval = calculateBMI(data.weightKg, height);
 
-    const log = await prisma.healthLog.create({
-      data: {
-        userId,
-        loggedAt: data.loggedAt ? new Date(data.loggedAt) : new Date(),
-        weightKg: new Prisma.Decimal(data.weightKg),
-        heightCm: new Prisma.Decimal(height),
-        bmi: new Prisma.Decimal(bmiEval.bmi),
-        bloodPressure: data.bloodPressure || null,
-        heartRate: data.heartRate || null,
-        notes: data.notes || null,
-      },
+    const [result] = await db.insert(healthLogs).values({
+      userId,
+      loggedAt: data.loggedAt ? new Date(data.loggedAt) : new Date(),
+      weightKg: data.weightKg.toFixed(2),
+      heightCm: height.toFixed(2),
+      bmi: bmiEval.bmi.toFixed(2),
+      bloodPressure: data.bloodPressure || null,
+      heartRate: data.heartRate || null,
+      notes: data.notes || null,
     });
 
-    // Also update current weight in healthProfile
-    await prisma.healthProfile.upsert({
-      where: { userId },
-      create: {
-        userId,
-        heightCm: new Prisma.Decimal(height),
-        weightKg: new Prisma.Decimal(data.weightKg),
-      },
-      update: {
-        weightKg: new Prisma.Decimal(data.weightKg),
-        heightCm: new Prisma.Decimal(height),
-      },
+    const log = await db.query.healthLogs.findFirst({
+      where: eq(healthLogs.id, result.insertId),
     });
+
+    if (!log) {
+      throw new Error("LOG_CREATION_FAILED");
+    }
+
+    // Also update current weight in healthProfile
+    const existingProfile = await db.query.healthProfiles.findFirst({
+      where: eq(healthProfiles.userId, userId),
+    });
+
+    if (existingProfile) {
+      await db
+        .update(healthProfiles)
+        .set({
+          weightKg: data.weightKg.toFixed(2),
+          heightCm: height.toFixed(2),
+        })
+        .where(eq(healthProfiles.userId, userId));
+    } else {
+      await db.insert(healthProfiles).values({
+        userId,
+        heightCm: height.toFixed(2),
+        weightKg: data.weightKg.toFixed(2),
+      });
+    }
 
     return {
       ...log,
@@ -269,19 +296,23 @@ export const healthService = {
   },
 
   deleteLog: async (userId: number, id: number) => {
-    const log = await prisma.healthLog.findFirst({
-      where: { id, userId },
+    const log = await db.query.healthLogs.findFirst({
+      where: and(eq(healthLogs.id, id), eq(healthLogs.userId, userId)),
     });
     if (!log) throw new Error("Log kesehatan tidak ditemukan");
 
-    await prisma.healthLog.delete({ where: { id } });
+    await db.delete(healthLogs).where(eq(healthLogs.id, id));
   },
 
   // ── Health Obligations & Habits ───────────────────────────────────────────
   getObligations: async (userId: number) => {
-    return prisma.healthObligation.findMany({
-      where: { userId },
-      orderBy: [{ isCompleted: "asc" }, { dueDate: "asc" }, { createdAt: "desc" }],
+    return db.query.healthObligations.findMany({
+      where: eq(healthObligations.userId, userId),
+      orderBy: [
+        asc(healthObligations.isCompleted),
+        asc(healthObligations.dueDate),
+        desc(healthObligations.createdAt),
+      ],
     });
   },
 
@@ -296,18 +327,22 @@ export const healthService = {
       notes?: string | null;
     }
   ) => {
-    return prisma.healthObligation.create({
-      data: {
-        userId,
-        title: data.title.trim(),
-        category: data.category || "routine",
-        frequency: data.frequency || "once",
-        targetCount: data.targetCount || 1,
-        completedCount: 0,
-        dueDate: data.dueDate ? new Date(data.dueDate) : null,
-        notes: data.notes || null,
-      },
+    const [result] = await db.insert(healthObligations).values({
+      userId,
+      title: data.title.trim(),
+      category: data.category || "routine",
+      frequency: data.frequency || "once",
+      targetCount: data.targetCount || 1,
+      completedCount: 0,
+      dueDate: data.dueDate ? new Date(data.dueDate) : null,
+      notes: data.notes || null,
     });
+
+    const obligation = await db.query.healthObligations.findFirst({
+      where: eq(healthObligations.id, result.insertId),
+    });
+
+    return obligation!;
   },
 
   updateObligation: async (
@@ -324,56 +359,65 @@ export const healthService = {
       notes?: string | null;
     }
   ) => {
-    const existing = await prisma.healthObligation.findFirst({
-      where: { id, userId },
+    const existing = await db.query.healthObligations.findFirst({
+      where: and(eq(healthObligations.id, id), eq(healthObligations.userId, userId)),
     });
     if (!existing) throw new Error("Kewajiban kesehatan tidak ditemukan");
 
-    const isDone = data.isCompleted !== undefined ? data.isCompleted : existing.isCompleted;
+    const updateData: Partial<typeof healthObligations.$inferInsert> = {};
+    if (data.title !== undefined) updateData.title = data.title.trim();
+    if (data.category !== undefined) updateData.category = data.category;
+    if (data.frequency !== undefined) updateData.frequency = data.frequency;
+    if (data.targetCount !== undefined) updateData.targetCount = data.targetCount;
+    if (data.completedCount !== undefined) updateData.completedCount = data.completedCount;
+    if (data.dueDate !== undefined) updateData.dueDate = data.dueDate ? new Date(data.dueDate) : null;
+    if (data.isCompleted !== undefined) {
+      updateData.isCompleted = data.isCompleted;
+      updateData.completedAt = data.isCompleted ? new Date() : null;
+    }
+    if (data.notes !== undefined) updateData.notes = data.notes;
 
-    return prisma.healthObligation.update({
-      where: { id },
-      data: {
-        ...(data.title && { title: data.title.trim() }),
-        ...(data.category && { category: data.category }),
-        ...(data.frequency && { frequency: data.frequency }),
-        ...(data.targetCount !== undefined && { targetCount: data.targetCount }),
-        ...(data.completedCount !== undefined && { completedCount: data.completedCount }),
-        ...(data.dueDate !== undefined && {
-          dueDate: data.dueDate ? new Date(data.dueDate) : null,
-        }),
-        ...(data.isCompleted !== undefined && {
-          isCompleted: data.isCompleted,
-          completedAt: data.isCompleted ? new Date() : null,
-        }),
-        ...(data.notes !== undefined && { notes: data.notes }),
-      },
+    await db
+      .update(healthObligations)
+      .set(updateData)
+      .where(eq(healthObligations.id, id));
+
+    const updated = await db.query.healthObligations.findFirst({
+      where: eq(healthObligations.id, id),
     });
+
+    return updated!;
   },
 
   toggleObligation: async (userId: number, id: number) => {
-    const existing = await prisma.healthObligation.findFirst({
-      where: { id, userId },
+    const existing = await db.query.healthObligations.findFirst({
+      where: and(eq(healthObligations.id, id), eq(healthObligations.userId, userId)),
     });
     if (!existing) throw new Error("Kewajiban kesehatan tidak ditemukan");
 
     const newCompleted = !existing.isCompleted;
-    return prisma.healthObligation.update({
-      where: { id },
-      data: {
+    await db
+      .update(healthObligations)
+      .set({
         isCompleted: newCompleted,
         completedAt: newCompleted ? new Date() : null,
         completedCount: newCompleted ? existing.targetCount : 0,
-      },
+      })
+      .where(eq(healthObligations.id, id));
+
+    const updated = await db.query.healthObligations.findFirst({
+      where: eq(healthObligations.id, id),
     });
+
+    return updated!;
   },
 
   deleteObligation: async (userId: number, id: number) => {
-    const existing = await prisma.healthObligation.findFirst({
-      where: { id, userId },
+    const existing = await db.query.healthObligations.findFirst({
+      where: and(eq(healthObligations.id, id), eq(healthObligations.userId, userId)),
     });
     if (!existing) throw new Error("Kewajiban kesehatan tidak ditemukan");
 
-    await prisma.healthObligation.delete({ where: { id } });
+    await db.delete(healthObligations).where(eq(healthObligations.id, id));
   },
 };

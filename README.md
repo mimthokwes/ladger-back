@@ -143,16 +143,16 @@ cd backend-ledger
 npm install
 ```
 
-### 2. Setup Database & Prisma
+### 2. Setup Database & Drizzle ORM
 ```bash
-# Generate Prisma Client
-npx prisma generate
+# Push Skema ke Database
+npm run db:push
 
-# Jalankan Database Migration
-npx prisma migrate dev --name init
+# (Opsional) Generate Migration
+npm run db:generate
 
-# (Opsional) Seed Data Awal
-npx prisma db seed
+# (Opsional) Seed Data Admin Awal
+npm run db:seed
 ```
 
 ### 3. Menjalankan Server
@@ -171,7 +171,7 @@ npm start
 
 ## 📦 Panduan Lengkap Backup & Restore Database
 
-Panduan ini berguna jika server/komputer Anda mengalami kerusakan atau Anda ingin memindahkan platform Ladger ke server/VPS baru.
+Panduan ini berguna jika server/komputer Anda mengalami kerusakan atau Anda ingin memindahkan platform Ladger ke server/VPS baru (termasuk Termux 32-bit/64-bit).
 
 ---
 
@@ -199,8 +199,7 @@ npm install
 
 #### 2. Buat tabel database baru:
 ```bash
-npx prisma generate
-npx prisma db push
+npm run db:push
 ```
 
 #### 3. Letakkan File Backup JSON:

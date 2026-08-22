@@ -21,6 +21,14 @@ export const updateSchema = z
   });
 
 
+export const googleAuthSchema = z.object({
+  credential: z.string().optional(),
+  token: z.string().optional(),
+  email: z.string().email().optional(),
+  name: z.string().optional(),
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type UpdateUserInput = z.infer<typeof updateSchema>;
+export type GoogleAuthInput = z.infer<typeof googleAuthSchema>;

@@ -1,5 +1,5 @@
 import jwt from "jsonwebtoken";
-import { Role } from "@prisma/client";
+import { Role } from "#db/schema.js";
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 const JWT_EXPIRES_IN = "7d";

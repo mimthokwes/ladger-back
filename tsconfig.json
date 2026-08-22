@@ -7,6 +7,7 @@
     "outDir": "./dist",
     "paths": {
       "#config/*": ["./src/config/*"],
+      "#db/*": ["./src/db/*"],
       "#utils/*": ["./src/utils/*"],
       "#middlewares/*": ["./src/middlewares/*"],
       "#modules/*": ["./src/modules/*"]

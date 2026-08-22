@@ -1,9 +1,21 @@
 // src/scripts/restore-backup.ts
 import fs from "fs";
 import path from "path";
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import { eq } from "drizzle-orm";
+import { db, pool } from "../config/db.js";
+import {
+  users,
+  wealthCategories,
+  wealthSnapshots,
+  snapshotItems,
+  monthlyCashflows,
+  instruments,
+  instrumentTx,
+  documents,
+  healthProfiles,
+  healthLogs,
+  healthObligations,
+} from "../db/schema.js";
 
 async function main() {
   console.log("\n==========================================");
@@ -53,25 +65,21 @@ async function main() {
   // A. Restore Users
   let userCount = 0;
   for (const u of data.users || []) {
-    await prisma.user.upsert({
-      where: { id: u.id },
-      update: {
-        name: u.name,
-        email: u.email,
-        passwordHash: u.passwordHash,
-        role: u.role,
-        updatedAt: u.updatedAt ? new Date(u.updatedAt) : new Date(),
-      },
-      create: {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        passwordHash: u.passwordHash,
-        role: u.role,
-        createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
-        updatedAt: u.updatedAt ? new Date(u.updatedAt) : new Date(),
-      },
-    });
+    const existing = await db.query.users.findFirst({ where: eq(users.id, u.id) });
+    const userValues = {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      passwordHash: u.passwordHash,
+      role: u.role,
+      createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
+      updatedAt: u.updatedAt ? new Date(u.updatedAt) : new Date(),
+    };
+    if (existing) {
+      await db.update(users).set(userValues).where(eq(users.id, u.id));
+    } else {
+      await db.insert(users).values(userValues);
+    }
     userCount++;
   }
   console.log(`✅ Users: ${userCount} akun dipulihkan`);
@@ -79,24 +87,20 @@ async function main() {
   // B. Restore Wealth Categories
   let categoryCount = 0;
   for (const c of data.wealthCategories || []) {
-    await prisma.wealthCategory.upsert({
-      where: { id: c.id },
-      update: {
-        userId: c.userId,
-        name: c.name,
-        type: c.type,
-        sortOrder: c.sortOrder,
-        currentAmount: c.currentAmount,
-      },
-      create: {
-        id: c.id,
-        userId: c.userId,
-        name: c.name,
-        type: c.type,
-        sortOrder: c.sortOrder,
-        currentAmount: c.currentAmount,
-      },
-    });
+    const existing = await db.query.wealthCategories.findFirst({ where: eq(wealthCategories.id, c.id) });
+    const catValues = {
+      id: c.id,
+      userId: c.userId,
+      name: c.name,
+      type: c.type,
+      sortOrder: c.sortOrder,
+      currentAmount: String(c.currentAmount),
+    };
+    if (existing) {
+      await db.update(wealthCategories).set(catValues).where(eq(wealthCategories.id, c.id));
+    } else {
+      await db.insert(wealthCategories).values(catValues);
+    }
     categoryCount++;
   }
   console.log(`✅ Wealth Categories: ${categoryCount} kategori dipulihkan`);
@@ -104,18 +108,17 @@ async function main() {
   // C. Restore Wealth Snapshots
   let snapshotCount = 0;
   for (const s of data.wealthSnapshots || []) {
-    await prisma.wealthSnapshot.upsert({
-      where: { id: s.id },
-      update: {
-        userId: s.userId,
-        period: new Date(s.period),
-      },
-      create: {
-        id: s.id,
-        userId: s.userId,
-        period: new Date(s.period),
-      },
-    });
+    const existing = await db.query.wealthSnapshots.findFirst({ where: eq(wealthSnapshots.id, s.id) });
+    const snapValues = {
+      id: s.id,
+      userId: s.userId,
+      period: new Date(s.period),
+    };
+    if (existing) {
+      await db.update(wealthSnapshots).set(snapValues).where(eq(wealthSnapshots.id, s.id));
+    } else {
+      await db.insert(wealthSnapshots).values(snapValues);
+    }
     snapshotCount++;
   }
   console.log(`✅ Wealth Snapshots: ${snapshotCount} riwayat snapshot dipulihkan`);
@@ -123,20 +126,18 @@ async function main() {
   // D. Restore Snapshot Items
   let snapshotItemCount = 0;
   for (const si of data.snapshotItems || []) {
-    await prisma.snapshotItem.upsert({
-      where: { id: si.id },
-      update: {
-        snapshotId: si.snapshotId,
-        categoryId: si.categoryId,
-        amount: si.amount,
-      },
-      create: {
-        id: si.id,
-        snapshotId: si.snapshotId,
-        categoryId: si.categoryId,
-        amount: si.amount,
-      },
-    });
+    const existing = await db.query.snapshotItems.findFirst({ where: eq(snapshotItems.id, si.id) });
+    const itemValues = {
+      id: si.id,
+      snapshotId: si.snapshotId,
+      categoryId: si.categoryId,
+      amount: String(si.amount),
+    };
+    if (existing) {
+      await db.update(snapshotItems).set(itemValues).where(eq(snapshotItems.id, si.id));
+    } else {
+      await db.insert(snapshotItems).values(itemValues);
+    }
     snapshotItemCount++;
   }
   if (snapshotItemCount > 0) {
@@ -146,24 +147,20 @@ async function main() {
   // E. Restore Monthly Cashflows
   let cashflowCount = 0;
   for (const mc of data.monthlyCashflows || []) {
-    await prisma.monthlyCashflow.upsert({
-      where: { id: mc.id },
-      update: {
-        userId: mc.userId,
-        period: new Date(mc.period),
-        totalIncome: mc.totalIncome,
-        totalExpense: mc.totalExpense,
-        notes: mc.notes,
-      },
-      create: {
-        id: mc.id,
-        userId: mc.userId,
-        period: new Date(mc.period),
-        totalIncome: mc.totalIncome,
-        totalExpense: mc.totalExpense,
-        notes: mc.notes,
-      },
-    });
+    const existing = await db.query.monthlyCashflows.findFirst({ where: eq(monthlyCashflows.id, mc.id) });
+    const cfValues = {
+      id: mc.id,
+      userId: mc.userId,
+      period: new Date(mc.period),
+      totalIncome: String(mc.totalIncome),
+      totalExpense: String(mc.totalExpense),
+      notes: mc.notes || null,
+    };
+    if (existing) {
+      await db.update(monthlyCashflows).set(cfValues).where(eq(monthlyCashflows.id, mc.id));
+    } else {
+      await db.insert(monthlyCashflows).values(cfValues);
+    }
     cashflowCount++;
   }
   if (cashflowCount > 0) {
@@ -173,22 +170,19 @@ async function main() {
   // F. Restore Instruments
   let instrumentCount = 0;
   for (const inst of data.instruments || []) {
-    await prisma.instrument.upsert({
-      where: { id: inst.id },
-      update: {
-        userId: inst.userId,
-        symbol: inst.symbol,
-        name: inst.name,
-        type: inst.type,
-      },
-      create: {
-        id: inst.id,
-        userId: inst.userId,
-        symbol: inst.symbol,
-        name: inst.name,
-        type: inst.type,
-      },
-    });
+    const existing = await db.query.instruments.findFirst({ where: eq(instruments.id, inst.id) });
+    const instValues = {
+      id: inst.id,
+      userId: inst.userId,
+      symbol: inst.symbol,
+      name: inst.name,
+      type: inst.type,
+    };
+    if (existing) {
+      await db.update(instruments).set(instValues).where(eq(instruments.id, inst.id));
+    } else {
+      await db.insert(instruments).values(instValues);
+    }
     instrumentCount++;
   }
   console.log(`✅ Instruments: ${instrumentCount} instrumen portofolio dipulihkan`);
@@ -196,28 +190,22 @@ async function main() {
   // G. Restore Instrument Transactions
   let txCount = 0;
   for (const tx of data.transactions || []) {
-    await prisma.instrumentTx.upsert({
-      where: { id: tx.id },
-      update: {
-        instrumentId: tx.instrumentId,
-        type: tx.type,
-        quantity: tx.quantity,
-        price: tx.price,
-        fee: tx.fee,
-        transactionDate: new Date(tx.transactionDate),
-        notes: tx.notes,
-      },
-      create: {
-        id: tx.id,
-        instrumentId: tx.instrumentId,
-        type: tx.type,
-        quantity: tx.quantity,
-        price: tx.price,
-        fee: tx.fee,
-        transactionDate: new Date(tx.transactionDate),
-        notes: tx.notes,
-      },
-    });
+    const existing = await db.query.instrumentTx.findFirst({ where: eq(instrumentTx.id, tx.id) });
+    const txValues = {
+      id: tx.id,
+      instrumentId: tx.instrumentId,
+      type: tx.type,
+      quantity: String(tx.quantity),
+      price: String(tx.price),
+      fee: String(tx.fee),
+      transactionDate: new Date(tx.transactionDate),
+      notes: tx.notes || null,
+    };
+    if (existing) {
+      await db.update(instrumentTx).set(txValues).where(eq(instrumentTx.id, tx.id));
+    } else {
+      await db.insert(instrumentTx).values(txValues);
+    }
     txCount++;
   }
   console.log(`✅ Transactions: ${txCount} riwayat transaksi dipulihkan`);
@@ -225,34 +213,25 @@ async function main() {
   // H. Restore Documents Metadata
   let docCount = 0;
   for (const doc of data.documents || []) {
-    await prisma.document.upsert({
-      where: { id: doc.id },
-      update: {
-        userId: doc.userId,
-        title: doc.title,
-        description: doc.description,
-        category: doc.category,
-        originalFilename: doc.originalFilename,
-        storedFilename: doc.storedFilename,
-        filePath: doc.filePath,
-        mimeType: doc.mimeType,
-        size: doc.size,
-        uploadedAt: new Date(doc.uploadedAt),
-      },
-      create: {
-        id: doc.id,
-        userId: doc.userId,
-        title: doc.title,
-        description: doc.description,
-        category: doc.category,
-        originalFilename: doc.originalFilename,
-        storedFilename: doc.storedFilename,
-        filePath: doc.filePath,
-        mimeType: doc.mimeType,
-        size: doc.size,
-        uploadedAt: new Date(doc.uploadedAt),
-      },
-    });
+    const existing = await db.query.documents.findFirst({ where: eq(documents.id, doc.id) });
+    const docValues = {
+      id: doc.id,
+      userId: doc.userId,
+      title: doc.title,
+      description: doc.description || null,
+      category: doc.category,
+      originalFilename: doc.originalFilename,
+      storedFilename: doc.storedFilename,
+      filePath: doc.filePath,
+      mimeType: doc.mimeType,
+      size: doc.size,
+      uploadedAt: new Date(doc.uploadedAt),
+    };
+    if (existing) {
+      await db.update(documents).set(docValues).where(eq(documents.id, doc.id));
+    } else {
+      await db.insert(documents).values(docValues);
+    }
     docCount++;
   }
   console.log(`✅ Documents: ${docCount} metadata berkas vault dipulihkan`);
@@ -260,34 +239,25 @@ async function main() {
   // I. Restore Health Profiles
   let hpCount = 0;
   for (const hp of data.healthProfiles || []) {
-    await prisma.healthProfile.upsert({
-      where: { id: hp.id },
-      update: {
-        userId: hp.userId,
-        birthDate: hp.birthDate ? new Date(hp.birthDate) : null,
-        gender: hp.gender,
-        bloodType: hp.bloodType,
-        heightCm: hp.heightCm,
-        weightKg: hp.weightKg,
-        targetWeightKg: hp.targetWeightKg,
-        allergies: hp.allergies,
-        notes: hp.notes,
-        updatedAt: hp.updatedAt ? new Date(hp.updatedAt) : new Date(),
-      },
-      create: {
-        id: hp.id,
-        userId: hp.userId,
-        birthDate: hp.birthDate ? new Date(hp.birthDate) : null,
-        gender: hp.gender,
-        bloodType: hp.bloodType,
-        heightCm: hp.heightCm,
-        weightKg: hp.weightKg,
-        targetWeightKg: hp.targetWeightKg,
-        allergies: hp.allergies,
-        notes: hp.notes,
-        updatedAt: hp.updatedAt ? new Date(hp.updatedAt) : new Date(),
-      },
-    });
+    const existing = await db.query.healthProfiles.findFirst({ where: eq(healthProfiles.id, hp.id) });
+    const hpValues = {
+      id: hp.id,
+      userId: hp.userId,
+      birthDate: hp.birthDate ? new Date(hp.birthDate) : null,
+      gender: hp.gender || null,
+      bloodType: hp.bloodType || null,
+      heightCm: String(hp.heightCm),
+      weightKg: String(hp.weightKg),
+      targetWeightKg: hp.targetWeightKg ? String(hp.targetWeightKg) : null,
+      allergies: hp.allergies || null,
+      notes: hp.notes || null,
+      updatedAt: hp.updatedAt ? new Date(hp.updatedAt) : new Date(),
+    };
+    if (existing) {
+      await db.update(healthProfiles).set(hpValues).where(eq(healthProfiles.id, hp.id));
+    } else {
+      await db.insert(healthProfiles).values(hpValues);
+    }
     hpCount++;
   }
   console.log(`✅ Health Profiles: ${hpCount} profil kesehatan dipulihkan`);
@@ -295,30 +265,23 @@ async function main() {
   // J. Restore Health Logs
   let hlCount = 0;
   for (const hl of data.healthLogs || []) {
-    await prisma.healthLog.upsert({
-      where: { id: hl.id },
-      update: {
-        userId: hl.userId,
-        loggedAt: new Date(hl.loggedAt),
-        weightKg: hl.weightKg,
-        heightCm: hl.heightCm,
-        bmi: hl.bmi,
-        bloodPressure: hl.bloodPressure,
-        heartRate: hl.heartRate,
-        notes: hl.notes,
-      },
-      create: {
-        id: hl.id,
-        userId: hl.userId,
-        loggedAt: new Date(hl.loggedAt),
-        weightKg: hl.weightKg,
-        heightCm: hl.heightCm,
-        bmi: hl.bmi,
-        bloodPressure: hl.bloodPressure,
-        heartRate: hl.heartRate,
-        notes: hl.notes,
-      },
-    });
+    const existing = await db.query.healthLogs.findFirst({ where: eq(healthLogs.id, hl.id) });
+    const hlValues = {
+      id: hl.id,
+      userId: hl.userId,
+      loggedAt: new Date(hl.loggedAt),
+      weightKg: String(hl.weightKg),
+      heightCm: String(hl.heightCm),
+      bmi: String(hl.bmi),
+      bloodPressure: hl.bloodPressure || null,
+      heartRate: hl.heartRate ?? null,
+      notes: hl.notes || null,
+    };
+    if (existing) {
+      await db.update(healthLogs).set(hlValues).where(eq(healthLogs.id, hl.id));
+    } else {
+      await db.insert(healthLogs).values(hlValues);
+    }
     hlCount++;
   }
   console.log(`✅ Health Logs: ${hlCount} riwayat log timbangan dipulihkan`);
@@ -326,37 +289,27 @@ async function main() {
   // K. Restore Health Obligations
   let hoCount = 0;
   for (const ho of data.healthObligations || []) {
-    await prisma.healthObligation.upsert({
-      where: { id: ho.id },
-      update: {
-        userId: ho.userId,
-        title: ho.title,
-        category: ho.category,
-        frequency: ho.frequency,
-        targetCount: ho.targetCount,
-        completedCount: ho.completedCount,
-        dueDate: ho.dueDate ? new Date(ho.dueDate) : null,
-        isCompleted: ho.isCompleted,
-        completedAt: ho.completedAt ? new Date(ho.completedAt) : null,
-        notes: ho.notes,
-        updatedAt: ho.updatedAt ? new Date(ho.updatedAt) : new Date(),
-      },
-      create: {
-        id: ho.id,
-        userId: ho.userId,
-        title: ho.title,
-        category: ho.category,
-        frequency: ho.frequency,
-        targetCount: ho.targetCount,
-        completedCount: ho.completedCount,
-        dueDate: ho.dueDate ? new Date(ho.dueDate) : null,
-        isCompleted: ho.isCompleted,
-        completedAt: ho.completedAt ? new Date(ho.completedAt) : null,
-        notes: ho.notes,
-        createdAt: ho.createdAt ? new Date(ho.createdAt) : new Date(),
-        updatedAt: ho.updatedAt ? new Date(ho.updatedAt) : new Date(),
-      },
-    });
+    const existing = await db.query.healthObligations.findFirst({ where: eq(healthObligations.id, ho.id) });
+    const hoValues = {
+      id: ho.id,
+      userId: ho.userId,
+      title: ho.title,
+      category: ho.category,
+      frequency: ho.frequency,
+      targetCount: ho.targetCount,
+      completedCount: ho.completedCount,
+      dueDate: ho.dueDate ? new Date(ho.dueDate) : null,
+      isCompleted: ho.isCompleted,
+      completedAt: ho.completedAt ? new Date(ho.completedAt) : null,
+      notes: ho.notes || null,
+      createdAt: ho.createdAt ? new Date(ho.createdAt) : new Date(),
+      updatedAt: ho.updatedAt ? new Date(ho.updatedAt) : new Date(),
+    };
+    if (existing) {
+      await db.update(healthObligations).set(hoValues).where(eq(healthObligations.id, ho.id));
+    } else {
+      await db.insert(healthObligations).values(hoValues);
+    }
     hoCount++;
   }
   console.log(`✅ Health Obligations: ${hoCount} rutinitas kesehatan dipulihkan\n`);
@@ -372,5 +325,5 @@ main()
     process.exit(1);
   })
   .finally(async () => {
-    await prisma.$disconnect();
+    await pool.end();
   });

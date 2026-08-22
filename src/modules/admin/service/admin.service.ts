@@ -1,57 +1,92 @@
 // src/modules/admin/service/admin.service.ts
-import bcrypt from "bcrypt";
+import bcrypt from "bcryptjs";
 import os from "os";
-import { prisma } from "#config/db.js";
+import { eq, desc, count, sum } from "drizzle-orm";
+import { db } from "#config/db.js";
+import {
+  users,
+  wealthCategories,
+  wealthSnapshots,
+  snapshotItems,
+  monthlyCashflows,
+  instruments,
+  instrumentTx,
+  documents,
+  healthProfiles,
+  healthLogs,
+  healthObligations,
+} from "#db/schema.js";
 import type { UpdateUserByAdminInput } from "../validation/admin.validation.js";
 
 const SALT_ROUNDS = 10;
 
 export async function getAllUsers() {
-  const users = await prisma.user.findMany({
-    select: {
+  const userList = await db.query.users.findMany({
+    columns: {
       id: true,
       name: true,
       email: true,
       role: true,
       createdAt: true,
       updatedAt: true,
-      _count: {
-        select: {
-          wealthCategories: true,
-          instruments: true,
-          documents: true,
-          healthLogs: true,
-        },
-      },
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [desc(users.createdAt)],
+    with: {
+      wealthCategories: { columns: { id: true } },
+      instruments: { columns: { id: true } },
+      documents: { columns: { id: true } },
+      healthLogs: { columns: { id: true } },
+    },
   });
 
-  return users;
+  return userList.map((u) => ({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+    _count: {
+      wealthCategories: u.wealthCategories.length,
+      instruments: u.instruments.length,
+      documents: u.documents.length,
+      healthLogs: u.healthLogs.length,
+    },
+  }));
 }
 
 export async function getSystemStats() {
   const [
-    totalUsers,
-    adminCount,
-    totalCategories,
-    totalInstruments,
-    totalTransactions,
-    totalDocuments,
-    docSizes,
-    totalHealthProfiles,
-    totalHealthLogs,
+    [totalUsersRow],
+    [adminCountRow],
+    [totalCategoriesRow],
+    [totalInstrumentsRow],
+    [totalTransactionsRow],
+    [totalDocumentsRow],
+    [docSizesRow],
+    [totalHealthProfilesRow],
+    [totalHealthLogsRow],
   ] = await Promise.all([
-    prisma.user.count(),
-    prisma.user.count({ where: { role: "admin" } }),
-    prisma.wealthCategory.count(),
-    prisma.instrument.count(),
-    prisma.instrumentTx.count(),
-    prisma.document.count(),
-    prisma.document.aggregate({ _sum: { size: true } }),
-    prisma.healthProfile.count(),
-    prisma.healthLog.count(),
+    db.select({ value: count() }).from(users),
+    db.select({ value: count() }).from(users).where(eq(users.role, "admin")),
+    db.select({ value: count() }).from(wealthCategories),
+    db.select({ value: count() }).from(instruments),
+    db.select({ value: count() }).from(instrumentTx),
+    db.select({ value: count() }).from(documents),
+    db.select({ value: sum(documents.size) }).from(documents),
+    db.select({ value: count() }).from(healthProfiles),
+    db.select({ value: count() }).from(healthLogs),
   ]);
+
+  const totalUsers = totalUsersRow?.value ?? 0;
+  const adminCount = adminCountRow?.value ?? 0;
+  const totalCategories = totalCategoriesRow?.value ?? 0;
+  const totalInstruments = totalInstrumentsRow?.value ?? 0;
+  const totalTransactions = totalTransactionsRow?.value ?? 0;
+  const totalDocuments = totalDocumentsRow?.value ?? 0;
+  const docSizesSum = Number(docSizesRow?.value ?? 0);
+  const totalHealthProfiles = totalHealthProfilesRow?.value ?? 0;
+  const totalHealthLogs = totalHealthLogsRow?.value ?? 0;
 
   return {
     users: {
@@ -64,7 +99,7 @@ export async function getSystemStats() {
       instruments: totalInstruments,
       transactions: totalTransactions,
       documents: totalDocuments,
-      totalStorageBytes: docSizes._sum.size || 0,
+      totalStorageBytes: docSizesSum,
       healthProfiles: totalHealthProfiles,
       healthLogs: totalHealthLogs,
     },
@@ -81,20 +116,20 @@ export async function getSystemStats() {
 
 export async function getFullBackupData() {
   const [
-    users,
-    wealthCategories,
-    wealthSnapshots,
-    snapshotItems,
-    monthlyCashflows,
-    instruments,
-    transactions,
-    documents,
-    healthProfiles,
-    healthLogs,
-    healthObligations,
+    allUsers,
+    allWealthCategories,
+    allWealthSnapshots,
+    allSnapshotItems,
+    allMonthlyCashflows,
+    allInstruments,
+    allTransactions,
+    allDocuments,
+    allHealthProfiles,
+    allHealthLogs,
+    allHealthObligations,
   ] = await Promise.all([
-    prisma.user.findMany({
-      select: {
+    db.query.users.findMany({
+      columns: {
         id: true,
         name: true,
         email: true,
@@ -104,16 +139,16 @@ export async function getFullBackupData() {
         updatedAt: true,
       },
     }),
-    prisma.wealthCategory.findMany(),
-    prisma.wealthSnapshot.findMany(),
-    prisma.snapshotItem.findMany(),
-    prisma.monthlyCashflow.findMany(),
-    prisma.instrument.findMany(),
-    prisma.instrumentTx.findMany(),
-    prisma.document.findMany(),
-    prisma.healthProfile.findMany(),
-    prisma.healthLog.findMany(),
-    prisma.healthObligation.findMany(),
+    db.query.wealthCategories.findMany(),
+    db.query.wealthSnapshots.findMany(),
+    db.query.snapshotItems.findMany(),
+    db.query.monthlyCashflows.findMany(),
+    db.query.instruments.findMany(),
+    db.query.instrumentTx.findMany(),
+    db.query.documents.findMany(),
+    db.query.healthProfiles.findMany(),
+    db.query.healthLogs.findMany(),
+    db.query.healthObligations.findMany(),
   ]);
 
   return {
@@ -121,30 +156,32 @@ export async function getFullBackupData() {
     platform: "Ladger — Personal Assistant",
     exportedAt: new Date().toISOString(),
     stats: {
-      usersCount: users.length,
-      wealthCategoriesCount: wealthCategories.length,
-      instrumentsCount: instruments.length,
-      documentsCount: documents.length,
-      healthProfilesCount: healthProfiles.length,
+      usersCount: allUsers.length,
+      wealthCategoriesCount: allWealthCategories.length,
+      instrumentsCount: allInstruments.length,
+      documentsCount: allDocuments.length,
+      healthProfilesCount: allHealthProfiles.length,
     },
     data: {
-      users,
-      wealthCategories,
-      wealthSnapshots,
-      snapshotItems,
-      monthlyCashflows,
-      instruments,
-      transactions,
-      documents,
-      healthProfiles,
-      healthLogs,
-      healthObligations,
+      users: allUsers,
+      wealthCategories: allWealthCategories,
+      wealthSnapshots: allWealthSnapshots,
+      snapshotItems: allSnapshotItems,
+      monthlyCashflows: allMonthlyCashflows,
+      instruments: allInstruments,
+      transactions: allTransactions,
+      documents: allDocuments,
+      healthProfiles: allHealthProfiles,
+      healthLogs: allHealthLogs,
+      healthObligations: allHealthObligations,
     },
   };
 }
 
 export async function updateUserByAdmin(userId: number, input: UpdateUserByAdminInput) {
-  const existingUser = await prisma.user.findUnique({ where: { id: userId } });
+  const existingUser = await db.query.users.findFirst({
+    where: eq(users.id, userId),
+  });
 
   if (!existingUser) {
     throw new Error("USER_NOT_FOUND");
@@ -154,14 +191,19 @@ export async function updateUserByAdmin(userId: number, input: UpdateUserByAdmin
     ? await bcrypt.hash(input.password, SALT_ROUNDS)
     : undefined;
 
-  const user = await prisma.user.update({
-    where: { id: userId },
-    data: {
-      name: input.name,
-      ...(passwordHash ? { passwordHash } : {}),
-      role: input.role,
-    },
-    select: {
+  const updateData: Partial<typeof users.$inferInsert> = {
+    name: input.name,
+    role: input.role,
+  };
+  if (passwordHash) {
+    updateData.passwordHash = passwordHash;
+  }
+
+  await db.update(users).set(updateData).where(eq(users.id, userId));
+
+  const user = await db.query.users.findFirst({
+    where: eq(users.id, userId),
+    columns: {
       id: true,
       name: true,
       email: true,
@@ -179,11 +221,13 @@ export async function deleteUserByAdmin(userId: number, currentAdminId: number) 
     throw new Error("CANNOT_DELETE_SELF");
   }
 
-  const existing = await prisma.user.findUnique({ where: { id: userId } });
+  const existing = await db.query.users.findFirst({
+    where: eq(users.id, userId),
+  });
   if (!existing) {
     throw new Error("USER_NOT_FOUND");
   }
 
-  await prisma.user.delete({ where: { id: userId } });
+  await db.delete(users).where(eq(users.id, userId));
   return { id: userId, email: existing.email };
 }

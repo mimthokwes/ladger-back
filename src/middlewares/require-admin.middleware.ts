@@ -1,6 +1,6 @@
 // src/middlewares/require-admin.middleware.ts
 import { Request, Response, NextFunction } from "express";
-import { Role } from "@prisma/client";
+import { Role } from "#db/schema.js";
 
 export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   if (req.role !== Role.admin) {

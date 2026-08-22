@@ -8,6 +8,7 @@ import {
 import {
   registerUser,
   loginUser,
+  loginWithGoogle,
   updateUser,
   getMeService,
 } from "../service/auth.service.js";
@@ -54,6 +55,17 @@ export async function login(req: Request, res: Response) {
     }
     console.error(err);
     return res.status(500).json({ error: "Internal server error" });
+  }
+}
+
+export async function googleAuth(req: Request, res: Response) {
+  try {
+    const { user, token } = await loginWithGoogle(req.body);
+    res.cookie("token-ledger", token, COOKIE_OPTIONS);
+    return res.status(200).json({ user });
+  } catch (err) {
+    console.error("Google login error:", err);
+    return res.status(400).json({ error: "Gagal memverifikasi akun Google." });
   }
 }
 

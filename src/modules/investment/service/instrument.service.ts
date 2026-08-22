@@ -1,5 +1,6 @@
-import { prisma } from "#config/db.js"; // sesuaikan alias/path prisma kamu
-import type { Instrument } from "@prisma/client";
+import { eq, desc } from "drizzle-orm";
+import { db } from "#config/db.js";
+import { instruments, type Instrument } from "#db/schema.js";
 import { getOrSetCache } from "#utils/cache.js";
 import { redis } from "#config/redis.js";
 
@@ -15,41 +16,39 @@ export async function createInstrument(
   userId: number,
   data: CreateInstrumentInput
 ): Promise<Instrument> {
-  const instrument = await prisma.instrument.create({
-    data: {
-      userId,
-      symbol: data.symbol,
-      name: data.name,
-      type: data.type,
-    },
+  const [result] = await db.insert(instruments).values({
+    userId,
+    symbol: data.symbol,
+    name: data.name,
+    type: data.type,
+  });
+
+  const created = await db.query.instruments.findFirst({
+    where: eq(instruments.id, result.insertId),
   });
 
   await redis.del(`investment:instruments:${userId}`);
 
-  return instrument;
+  return created!;
 }
 
 export async function getInstruments(userId: number): Promise<Instrument[]> {
   const cacheKey = `investment:instruments:${userId}`;
 
   return getOrSetCache(cacheKey, 43200, async () =>
-    prisma.instrument.findMany({
-      where: { userId },
-      orderBy: { id: "desc" },
+    db.query.instruments.findMany({
+      where: eq(instruments.userId, userId),
+      orderBy: [desc(instruments.id)],
     })
   );
-  //   return prisma.instrument.findMany({
-  //   where: { userId },
-  //   orderBy: { id: "desc" },
-  // });
 }
 
 export async function getInstrumentById(
   userId: number,
   instrumentId: number
 ): Promise<Instrument> {
-  const instrument = await prisma.instrument.findUnique({
-    where: { id: instrumentId },
+  const instrument = await db.query.instruments.findFirst({
+    where: eq(instruments.id, instrumentId),
   });
 
   if (!instrument) {
@@ -70,22 +69,24 @@ export async function updateInstrument(
 ): Promise<Instrument> {
   await getInstrumentById(userId, instrumentId); // ownership check
 
-  const instrument = await prisma.instrument.update({
-    where: { id: instrumentId },
-    data,
+  await db
+    .update(instruments)
+    .set(data)
+    .where(eq(instruments.id, instrumentId));
+
+  const updated = await db.query.instruments.findFirst({
+    where: eq(instruments.id, instrumentId),
   });
 
   await redis.del(`investment:instruments:${userId}`);
 
-  return instrument;
+  return updated!;
 }
 
 export async function deleteInstrument(userId: number, instrumentId: number): Promise<void> {
   await getInstrumentById(userId, instrumentId); // ownership check
 
-  await prisma.instrument.delete({
-    where: { id: instrumentId },
-  });
+  await db.delete(instruments).where(eq(instruments.id, instrumentId));
 
   await redis.del(`investment:instruments:${userId}`);
 }
