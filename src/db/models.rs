@@ -1,33 +1,78 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Type};
+use sqlx::{
+    Decode, Encode, FromRow, MySql, Type,
+    encode::IsNull,
+    error::BoxDynError,
+    mysql::{MySqlTypeInfo, MySqlValueRef},
+};
+
+macro_rules! impl_mysql_enum {
+    ($name:ident, { $($variant:ident => $str:literal),+ $(,)? }) => {
+        impl Type<MySql> for $name {
+            fn type_info() -> MySqlTypeInfo {
+                <String as Type<MySql>>::type_info()
+            }
+
+            fn compatible(ty: &MySqlTypeInfo) -> bool {
+                <String as Type<MySql>>::compatible(ty)
+            }
+        }
+
+        impl<'r> Decode<'r, MySql> for $name {
+            fn decode(value: MySqlValueRef<'r>) -> Result<Self, BoxDynError> {
+                let s = <String as Decode<'r, MySql>>::decode(value)?;
+                match s.as_str() {
+                    $($str => Ok(Self::$variant),)+
+                    other => Err(format!("Invalid {} value: {other}", stringify!($name)).into()),
+                }
+            }
+        }
+
+        impl<'q> Encode<'q, MySql> for $name {
+            fn encode_by_ref(
+                &self,
+                buf: &mut Vec<u8>,
+            ) -> Result<IsNull, BoxDynError> {
+                let s = match self {
+                    $(Self::$variant => $str,)+
+                };
+                <&str as Encode<'q, MySql>>::encode_by_ref(&s, buf)
+            }
+        }
+    };
+}
 
 // =========================================
 // ENUMS
 // =========================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[sqlx(type_name = "ENUM('user', 'admin')", rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     User,
     Admin,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[sqlx(type_name = "ENUM('buy', 'sell')", rename_all = "lowercase")]
+impl_mysql_enum!(Role, {
+    User => "user",
+    Admin => "admin",
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TxType {
     Buy,
     Sell,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[sqlx(
-    type_name = "ENUM('FINANCIAL', 'PERSONAL', 'INVESTMENT', 'OTHER')",
-    rename_all = "SCREAMING_SNAKE_CASE"
-)]
+impl_mysql_enum!(TxType, {
+    Buy => "buy",
+    Sell => "sell",
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DocumentCategory {
     Financial,
@@ -35,6 +80,13 @@ pub enum DocumentCategory {
     Investment,
     Other,
 }
+
+impl_mysql_enum!(DocumentCategory, {
+    Financial => "FINANCIAL",
+    Personal => "PERSONAL",
+    Investment => "INVESTMENT",
+    Other => "OTHER",
+});
 
 // =========================================
 // 1. USERS
