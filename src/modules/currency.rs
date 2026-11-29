@@ -78,11 +78,47 @@ struct StockPriceResult {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/rate", get(get_exchange_rate))
         .route("/crypto/symbols", get(get_crypto_symbols))
         .route("/crypto/{symbol}", get(get_crypto_price))
         .route("/stock/search", get(search_stock))
         .route("/stock/resolve", get(resolve_stock))
         .route("/stock/{symbol}", get(get_stock_price))
+}
+
+#[derive(Debug, Deserialize)]
+struct RateQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn get_exchange_rate(
+    State(state): State<AppState>,
+    Query(query): Query<RateQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let from = query.from.unwrap_or_else(|| "USD".to_string()).to_uppercase();
+    let to = query.to.unwrap_or_else(|| "IDR".to_string()).to_uppercase();
+    let pair = format!("{from}{to}=X");
+    let cache_key = format!("currency:rate:{from}:{to}");
+
+    let mut redis = state.redis.clone();
+    let http = state.http.clone();
+
+    let rate = get_or_set_cache(&mut redis, &cache_key, 3600, || async move {
+        let quote = yahoo_quote(&http, &pair, None).await?;
+        Ok(quote.price)
+    })
+    .await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "from": from,
+            "to": to,
+            "rate": rate,
+            "source": "yahoo"
+        })),
+    ))
 }
 
 async fn fetch_crypto_symbols_list(state: &AppState) -> Result<Vec<CryptoSymbolEntry>, AppError> {
@@ -291,9 +327,96 @@ async fn yahoo_search(
     Ok(matches)
 }
 
+async fn fetch_yahoo_cookie_crumb(http: &reqwest::Client) -> Option<(String, String)> {
+    let fc_resp = http
+        .get("https://fc.yahoo.com")
+        .header("User-Agent", "Mozilla/5.0")
+        .send()
+        .await
+        .ok()?;
+
+    let cookie = fc_resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|s| s.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    if cookie.is_empty() {
+        return None;
+    }
+
+    let crumb = http
+        .get("https://query1.finance.yahoo.com/v1/test/getcrumb")
+        .header("User-Agent", "Mozilla/5.0")
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+
+    if crumb.trim().is_empty() {
+        return None;
+    }
+
+    Some((cookie, crumb.trim().to_string()))
+}
+
+async fn fetch_stock_logo_url(
+    http: &reqwest::Client,
+    symbol: &str,
+    logo_dev_key: Option<&str>,
+) -> Option<String> {
+    let token = logo_dev_key.filter(|s| !s.is_empty())?;
+    let (cookie, crumb) = fetch_yahoo_cookie_crumb(http).await?;
+
+    let summary_url = format!(
+        "https://query1.finance.yahoo.com/v10/finance/quoteSummary/{}?modules=assetProfile&crumb={}",
+        urlencoding_simple(symbol),
+        urlencoding_simple(&crumb)
+    );
+    let resp = http
+        .get(&summary_url)
+        .header("User-Agent", "Mozilla/5.0")
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let body: Value = resp.json().await.ok()?;
+    let website = body
+        .pointer("/quoteSummary/result/0/assetProfile/website")
+        .and_then(|v| v.as_str())?;
+
+    let cleaned = website
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.");
+
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "https://img.logo.dev/{cleaned}?token={token}&format=png&size=128"
+    ))
+}
+
 async fn yahoo_quote(
     http: &reqwest::Client,
     symbol: &str,
+    logo_dev_key: Option<&str>,
 ) -> Result<StockPriceResult, AppError> {
     let url = format!(
         "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval=1d&range=1d",
@@ -338,13 +461,15 @@ async fn yahoo_quote(
         .unwrap_or("USD")
         .to_string();
 
+    let logo_url = fetch_stock_logo_url(http, symbol, logo_dev_key).await;
+
     Ok(StockPriceResult {
         symbol: symbol.to_uppercase(),
         resolved_ticker: symbol.to_uppercase(),
         price,
         change_24h: change,
         change_percent_24h: change_pct,
-        logo_url: None,
+        logo_url,
         currency,
         source: "yahoo".to_string(),
         fetched_at: Utc::now(),
@@ -371,9 +496,10 @@ async fn get_stock_price(
     let cache_key = format!("price:stock:{sym}");
     let mut redis = state.redis.clone();
     let http = state.http.clone();
+    let logo_key = state.config.logo_dev_publishable_key.clone();
 
     let price = get_or_set_cache(&mut redis, &cache_key, PRICE_CACHE_TTL_SECS, || async move {
-        yahoo_quote(&http, &sym).await
+        yahoo_quote(&http, &sym, logo_key.as_deref()).await
     })
     .await?;
 
@@ -409,7 +535,13 @@ async fn resolve_stock(
 
     let result = if matches.len() == 1 {
         let ticker = matches[0].symbol.clone();
-        yahoo_quote(&state.http, &ticker).await.ok()
+        yahoo_quote(
+            &state.http,
+            &ticker,
+            state.config.logo_dev_publishable_key.as_deref(),
+        )
+        .await
+        .ok()
     } else {
         None
     };

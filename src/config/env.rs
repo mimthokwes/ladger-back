@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub storage_encryption_key: Option<String>,
     #[allow(dead_code)]
     pub google_client_id: Option<String>,
+    pub logo_dev_publishable_key: Option<String>,
 }
 
 impl AppConfig {
@@ -25,6 +26,7 @@ impl AppConfig {
         let jwt_secret = env::var("JWT_SECRET")?;
         let storage_encryption_key = env::var("STORAGE_ENCRYPTION_KEY").ok();
         let google_client_id = env::var("GOOGLE_CLIENT_ID").ok();
+        let logo_dev_publishable_key = env::var("LOGO_DEV_PUBLISHABLE_KEY").ok();
 
         Ok(Self {
             port,
@@ -34,6 +36,7 @@ impl AppConfig {
             jwt_secret,
             storage_encryption_key,
             google_client_id,
+            logo_dev_publishable_key,
         })
     }
 }
