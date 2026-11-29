@@ -14,6 +14,7 @@ RUN mkdir -p src/bin && \
 
 # Build actual source
 COPY src ./src
+COPY migrations ./migrations
 RUN touch src/main.rs && \
     cargo build --release --bin backend-ledger-rs
 

@@ -64,6 +64,8 @@ async fn main() -> anyhow::Result<()> {
     let port = config.port;
 
     let db_pool = connect_db(&config.database_url).await?;
+    sqlx::migrate!("./migrations").run(&db_pool).await?;
+    tracing::info!("Database migrations applied");
     let redis_conn = connect_redis(&config.redis_url).await?;
     tracing::info!("All dependencies ready: MySQL + Redis");
 
