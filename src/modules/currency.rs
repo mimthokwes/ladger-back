@@ -554,3 +554,89 @@ async fn resolve_stock(
         })),
     ))
 }
+
+pub async fn get_live_price_idr(
+    state: &AppState,
+    symbol: &str,
+    inst_type: &str,
+) -> Option<f64> {
+    let sym_upper = symbol.trim().to_uppercase();
+    let ty = inst_type.trim().to_lowercase();
+
+    if ty == "crypto" {
+        let cache_key = format!("price:crypto:{sym_upper}:idr");
+        let mut redis = state.redis.clone();
+        let symbols = fetch_crypto_symbols_list(state).await.unwrap_or_default();
+        let coin_id = symbols
+            .iter()
+            .find(|s| s.symbol == sym_upper)
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| symbol.to_lowercase());
+        let http = state.http.clone();
+
+        let res = get_or_set_cache(&mut redis, &cache_key, PRICE_CACHE_TTL_SECS, || async move {
+            let url = format!(
+                "https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies=idr&include_24hr_change=true"
+            );
+            if let Ok(resp) = http.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(map) = resp.json::<HashMap<String, HashMap<String, f64>>>().await
+                && let Some(entry) = map.get(&coin_id)
+                && let Some(&p) = entry.get("idr")
+            {
+                let change = entry.get("idr_24h_change").copied();
+                return Ok(CryptoPriceResult {
+                    symbol: sym_upper.clone(),
+                    price: p,
+                    change_24h: change,
+                    change_percent_24h: change,
+                    currency: "IDR".to_string(),
+                    source: "coingecko".to_string(),
+                    fetched_at: Utc::now(),
+                });
+            }
+            if let Some(fallback) = fetch_binance_fallback(&http, &sym_upper, "idr").await {
+                return Ok(fallback);
+            }
+            Err(AppError::BadRequest("Failed to fetch crypto price".to_string()))
+        })
+        .await;
+
+        return res.ok().map(|r| r.price);
+    }
+
+    if ty == "stock" {
+        let cache_key = format!("price:stock:{sym_upper}");
+        let mut redis = state.redis.clone();
+        let http = state.http.clone();
+        let logo_key = state.config.logo_dev_publishable_key.clone();
+        let sym_clone = sym_upper.clone();
+
+        let res = get_or_set_cache(&mut redis, &cache_key, PRICE_CACHE_TTL_SECS, || async move {
+            yahoo_quote(&http, &sym_clone, logo_key.as_deref()).await
+        })
+        .await;
+
+        if let Ok(quote) = res {
+            if quote.currency.eq_ignore_ascii_case("IDR") {
+                return Some(quote.price);
+            }
+            // Convert USD/other to IDR using cached exchange rate
+            let rate_key = format!("currency:rate:{}:IDR", quote.currency.to_uppercase());
+            let mut redis2 = state.redis.clone();
+            let http2 = state.http.clone();
+            let pair = format!("{}IDR=X", quote.currency.to_uppercase());
+            if let Ok(rate) = get_or_set_cache(&mut redis2, &rate_key, 3600, || async move {
+                let q = yahoo_quote(&http2, &pair, None).await?;
+                Ok(q.price)
+            })
+            .await
+            {
+                return Some(quote.price * rate);
+            }
+            return Some(quote.price);
+        }
+    }
+
+    None
+}

@@ -78,6 +78,7 @@ struct TxWithInstrumentDto {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/summary", get(get_portfolio_summary))
         .route("/instruments", post(create_instrument).get(list_instruments))
         .route(
             "/instruments/{id}",
@@ -518,5 +519,224 @@ async fn list_recent_transactions(
     Ok((
         StatusCode::OK,
         Json(json!({ "transactions": transactions })),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HoldingSummaryDto {
+    instrument_id: i32,
+    symbol: String,
+    name: String,
+    #[serde(rename = "type")]
+    instrument_type: String,
+    quantity: f64,
+    avg_buy_price: f64,
+    cost_basis: f64,
+    live_price: f64,
+    market_value: f64,
+    unrealized_pnl: f64,
+    unrealized_pnl_pct: f64,
+    realized_pnl: f64,
+    total_fees: f64,
+    allocation_pct: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonthlySeriesPoint {
+    month: String,
+    cost_basis: f64,
+    market_value: f64,
+}
+
+async fn get_portfolio_summary(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    use rust_decimal::prelude::ToPrimitive;
+    use std::collections::{BTreeMap, HashMap};
+
+    let instruments: Vec<Instrument> = sqlx::query_as(
+        "SELECT * FROM instruments WHERE user_id = ? ORDER BY id ASC",
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::Internal(e.into()))?;
+
+    let all_txs: Vec<InstrumentTx> = sqlx::query_as(
+        r#"
+        SELECT t.*
+        FROM instrument_tx t
+        INNER JOIN instruments i ON t.instrument_id = i.id
+        WHERE i.user_id = ?
+        ORDER BY t.transaction_date ASC, t.id ASC
+        "#,
+    )
+    .bind(auth.user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| AppError::Internal(e.into()))?;
+
+    #[derive(Default)]
+    struct Acc {
+        qty: f64,
+        cost_basis: f64,
+        realized_pnl: f64,
+        fees: f64,
+    }
+
+    let mut acc_map: HashMap<i32, Acc> = HashMap::new();
+    let mut monthly_cost_snapshots: BTreeMap<String, f64> = BTreeMap::new();
+    let mut running_total_cost = 0.0_f64;
+
+    for tx in &all_txs {
+        let q = tx.quantity.to_f64().unwrap_or(0.0);
+        let p = tx.price.to_f64().unwrap_or(0.0);
+        let f = tx.fee.to_f64().unwrap_or(0.0);
+        let acc = acc_map.entry(tx.instrument_id).or_default();
+        acc.fees += f;
+
+        match tx.tx_type {
+            TxType::Buy => {
+                acc.qty += q;
+                acc.cost_basis += q * p;
+                running_total_cost += q * p;
+            }
+            TxType::Sell => {
+                let avg = if acc.qty > 0.0 { acc.cost_basis / acc.qty } else { 0.0 };
+                let sold_cost = (avg * q).min(acc.cost_basis);
+                acc.realized_pnl += (p - avg) * q - f;
+                acc.qty = (acc.qty - q).max(0.0);
+                acc.cost_basis = (acc.cost_basis - sold_cost).max(0.0);
+                running_total_cost = (running_total_cost - sold_cost).max(0.0);
+            }
+        }
+
+        let mo = tx.transaction_date.format("%Y-%m").to_string();
+        monthly_cost_snapshots.insert(mo, running_total_cost);
+    }
+
+    let mut holdings: Vec<HoldingSummaryDto> = Vec::with_capacity(instruments.len());
+    let mut portfolio_value = 0.0_f64;
+    let mut total_cost_basis = 0.0_f64;
+    let mut total_realized_pnl = 0.0_f64;
+    let mut total_fees = 0.0_f64;
+
+    for inst in &instruments {
+        let acc = acc_map.get(&inst.id);
+        let qty = acc.map(|a| a.qty).unwrap_or(0.0);
+        let cost_basis = acc.map(|a| a.cost_basis).unwrap_or(0.0);
+        let realized_pnl = acc.map(|a| a.realized_pnl).unwrap_or(0.0);
+        let fees = acc.map(|a| a.fees).unwrap_or(0.0);
+        let avg_buy_price = if qty > 0.0 { cost_basis / qty } else { 0.0 };
+
+        let live_price = crate::modules::currency::get_live_price_idr(
+            &state,
+            &inst.symbol,
+            &inst.instrument_type,
+        )
+        .await
+        .unwrap_or(avg_buy_price);
+
+        let market_value = qty * live_price;
+        let unrealized_pnl = market_value - cost_basis;
+        let unrealized_pnl_pct = if cost_basis > 0.0 {
+            (unrealized_pnl / cost_basis) * 100.0
+        } else {
+            0.0
+        };
+
+        portfolio_value += market_value;
+        total_cost_basis += cost_basis;
+        total_realized_pnl += realized_pnl;
+        total_fees += fees;
+
+        holdings.push(HoldingSummaryDto {
+            instrument_id: inst.id,
+            symbol: inst.symbol.clone(),
+            name: inst.name.clone(),
+            instrument_type: inst.instrument_type.clone(),
+            quantity: qty,
+            avg_buy_price,
+            cost_basis,
+            live_price,
+            market_value,
+            unrealized_pnl,
+            unrealized_pnl_pct,
+            realized_pnl,
+            total_fees: fees,
+            allocation_pct: 0.0,
+        });
+    }
+
+    let mut alerts_count = 0_usize;
+    let mut top_overweight: Option<String> = None;
+    let mut max_alloc = 0.0_f64;
+
+    for h in &mut holdings {
+        if portfolio_value > 0.0 {
+            h.allocation_pct = (h.market_value / portfolio_value) * 100.0;
+        }
+        if h.allocation_pct > 35.0 {
+            alerts_count += 1;
+            if h.allocation_pct > max_alloc {
+                max_alloc = h.allocation_pct;
+                top_overweight = Some(format!("{} {:.0}%", h.symbol, h.allocation_pct));
+            }
+        }
+    }
+
+    holdings.sort_by(|a, b| {
+        b.market_value
+            .partial_cmp(&a.market_value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let unrealized_pnl = portfolio_value - total_cost_basis;
+    let unrealized_pnl_pct = if total_cost_basis > 0.0 {
+        (unrealized_pnl / total_cost_basis) * 100.0
+    } else {
+        0.0
+    };
+
+    let entries: Vec<(String, f64)> = monthly_cost_snapshots.into_iter().collect();
+    let len = entries.len();
+    let monthly_series: Vec<MonthlySeriesPoint> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (month, cost))| {
+            let market_value = if idx + 1 == len {
+                portfolio_value
+            } else if total_cost_basis > 0.0 {
+                cost * (portfolio_value / total_cost_basis)
+            } else {
+                cost
+            };
+            MonthlySeriesPoint {
+                month,
+                cost_basis: cost,
+                market_value,
+            }
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "summary": {
+                "portfolioValue": portfolio_value,
+                "totalCostBasis": total_cost_basis,
+                "unrealizedPnl": unrealized_pnl,
+                "unrealizedPnlPct": unrealized_pnl_pct,
+                "realizedPnl": total_realized_pnl,
+                "totalFees": total_fees,
+                "alertsCount": alerts_count,
+                "topAlertLabel": top_overweight.unwrap_or_else(|| "Balanced".to_string()),
+                "holdings": holdings,
+                "monthlySeries": monthly_series,
+            }
+        })),
     ))
 }
