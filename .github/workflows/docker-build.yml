@@ -3,6 +3,7 @@ name: Build & Push Docker Image (Rust)
 on:
   push:
     branches:
+      - "main"
       - "rust/v1"
   workflow_dispatch:
 
