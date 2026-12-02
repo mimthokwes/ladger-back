@@ -295,11 +295,37 @@ async fn download_document(
     Ok((StatusCode::OK, headers, Body::from(decrypted)))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DeleteDocumentRequest {
+    pub password: String,
+}
+
 async fn delete_document(
     State(state): State<AppState>,
     auth: AuthUser,
     AxumPath(id): AxumPath<i32>,
+    Json(payload): Json<DeleteDocumentRequest>,
 ) -> Result<impl IntoResponse, AppError> {
+    if payload.password.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Password is required to delete a document".to_string(),
+        ));
+    }
+
+    let (password_hash,): (String,) =
+        sqlx::query_as("SELECT password FROM users WHERE id = ? LIMIT 1")
+            .bind(auth.user_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?
+            .ok_or_else(|| AppError::Unauthorized("User not found".to_string()))?;
+
+    let valid = bcrypt::verify(&payload.password, &password_hash)
+        .map_err(|e| AppError::Internal(e.into()))?;
+    if !valid {
+        return Err(AppError::Unauthorized("Invalid password".to_string()));
+    }
+
     let doc: Document =
         sqlx::query_as("SELECT * FROM documents WHERE id = ? AND user_id = ? LIMIT 1")
             .bind(id)
