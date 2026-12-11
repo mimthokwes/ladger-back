@@ -16,6 +16,45 @@ use crate::{error::AppError, state::AppState, utils::cache::get_or_set_cache};
 const SUPPORTED_CURRENCIES: &[&str] = &["idr", "usd", "eur", "sgd"];
 const PRICE_CACHE_TTL_SECS: u64 = 300; // 5 minutes
 const SYMBOLS_CACHE_TTL_SECS: u64 = 86400; // 24 hours
+const BINANCE_DATA_BASE_URL: &str = "https://data-api.binance.vision";
+
+#[derive(Debug, Deserialize)]
+struct ChartQuery {
+    #[serde(rename = "type")]
+    asset_type: Option<String>,
+    interval: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OhlcvCandle {
+    time: i64,
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarketChartResult {
+    symbol: String,
+    resolved_symbol: String,
+    asset_type: String,
+    exchange: String,
+    currency: String,
+    range: String,
+    interval: String,
+    source: String,
+    latest_price: f64,
+    change: f64,
+    change_percent: f64,
+    period_high: f64,
+    period_low: f64,
+    candles: Vec<OhlcvCandle>,
+    fetched_at: DateTime<Utc>,
+}
 
 #[derive(Debug, Deserialize)]
 struct CryptoPriceQuery {
@@ -79,6 +118,7 @@ struct StockPriceResult {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/rate", get(get_exchange_rate))
+        .route("/chart/{symbol}", get(get_market_chart))
         .route("/crypto/symbols", get(get_crypto_symbols))
         .route("/crypto/{symbol}", get(get_crypto_price))
         .route("/stock/search", get(search_stock))
@@ -180,7 +220,7 @@ async fn fetch_binance_fallback(
     }
 
     let pair = format!("{}USDT", symbol.to_uppercase());
-    let url = format!("https://api.binance.com/api/v3/ticker/24hr?symbol={pair}");
+    let url = format!("{BINANCE_DATA_BASE_URL}/api/v3/ticker/24hr?symbol={pair}");
     let resp = http.get(&url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
@@ -639,4 +679,583 @@ pub async fn get_live_price_idr(
     }
 
     None
+}
+
+fn normalize_chart_interval(raw: Option<&str>) -> &'static str {
+    let trimmed = raw.unwrap_or("1d").trim();
+    // Preserve case distinction: "1M" = 1 month, "1m" = 1 minute
+    if trimmed == "1M" {
+        return "1mo";
+    }
+    match trimmed.to_lowercase().as_str() {
+        "1m" => "1m",
+        "5m" => "5m",
+        "15m" => "15m",
+        "30m" => "30m",
+        "1h" | "1j" | "60m" => "1h",
+        "4h" | "4j" => "4h",
+        "1d" => "1d",
+        "1w" | "1wk" => "1w",
+        "1mo" => "1mo",
+        _ => "1d",
+    }
+}
+
+fn chart_cache_ttl(interval: &str) -> u64 {
+    match interval {
+        "1m" | "5m" => 30,
+        "15m" | "30m" => 60,
+        "1h" => 180,
+        _ => 600,
+    }
+}
+
+/// Returns (binance_interval, limit_per_batch, max_batches) for full all-time history
+fn binance_params_for_interval(interval: &str) -> (&'static str, usize, usize) {
+    match interval {
+        "1m" => ("1m", 1000, 1),
+        "5m" => ("5m", 1000, 1),
+        "15m" => ("15m", 1000, 1),
+        "30m" => ("30m", 1000, 1),
+        "1h" => ("1h", 1000, 2),   // ~83 days (24 bars/day)
+        "4h" => ("4h", 1000, 2),   // ~333 days (6 bars/day)
+        "1d" => ("1d", 1000, 5),   // up to 5000 days (~13.7 years, full Binance listing history)
+        "1w" => ("1w", 1000, 1),   // up to ~19 years (full all-time)
+        "1mo" => ("1M", 1000, 1),  // up to ~83 years (full all-time)
+        _ => ("1d", 1000, 5),
+    }
+}
+
+/// Returns (yahoo_api_interval, yahoo_api_range, display_interval, resample_4h)
+/// Always uses maximum reliable Yahoo Finance lookback ("ALL") for each interval
+fn yahoo_params_for_interval(interval: &str) -> (&'static str, &'static str, &'static str, bool) {
+    match interval {
+        "1m" => ("1m", "5d", "1m", false),
+        "5m" => ("5m", "60d", "5m", false),
+        "15m" => ("15m", "60d", "15m", false),
+        "30m" => ("30m", "60d", "30m", false),
+        "1h" => ("60m", "2y", "1h", false),
+        "4h" => ("60m", "2y", "4h", true),
+        "1d" => ("1d", "max", "1d", false),
+        "1w" => ("1wk", "max", "1w", false),
+        "1mo" => ("1mo", "max", "1mo", false),
+        _ => ("1d", "max", "1d", false),
+    }
+}
+
+fn resample_candles_4h(candles: Vec<OhlcvCandle>) -> Vec<OhlcvCandle> {
+    const BUCKET_SECS: i64 = 4 * 3600;
+    let mut out: Vec<OhlcvCandle> = Vec::new();
+    for c in candles {
+        let bucket = (c.time / BUCKET_SECS) * BUCKET_SECS;
+        if let Some(last) = out.last_mut()
+            && last.time == bucket
+        {
+            if c.high > last.high {
+                last.high = c.high;
+            }
+            if c.low < last.low {
+                last.low = c.low;
+            }
+            last.close = c.close;
+            last.volume += c.volume;
+        } else {
+            out.push(OhlcvCandle {
+                time: bucket,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+                volume: c.volume,
+            });
+        }
+    }
+    out
+}
+
+fn normalize_binance_base(symbol: &str) -> String {
+    let upper = symbol.trim().to_uppercase();
+    if let Some(base) = upper.strip_suffix("-USD") {
+        return base.to_string();
+    }
+    if let Some(base) = upper.strip_suffix("/USDT") {
+        return base.to_string();
+    }
+    if let Some(base) = upper.strip_suffix("USDT")
+        && !base.is_empty()
+    {
+        return base.to_string();
+    }
+    upper
+}
+
+fn format_exchange_label(raw: &str, symbol: &str) -> String {
+    let up = raw.trim().to_uppercase();
+    if up == "JKT" || symbol.to_uppercase().ends_with(".JK") {
+        return "IDX".to_string();
+    }
+    match up.as_str() {
+        "NMS" | "NGM" | "NCM" | "NASDAQGS" | "NASDAQGM" => "NASDAQ".to_string(),
+        "NYQ" | "NYSE" => "NYSE".to_string(),
+        "PCX" | "ASE" => "US ETF".to_string(),
+        "CCC" => "CRYPTO".to_string(),
+        "" => "MARKET".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn finalize_chart_result(
+    symbol: String,
+    resolved_symbol: String,
+    asset_type: String,
+    exchange: String,
+    currency: String,
+    interval: String,
+    source: String,
+    mut candles: Vec<OhlcvCandle>,
+) -> Result<MarketChartResult, AppError> {
+    candles.sort_by_key(|c| c.time);
+    candles.dedup_by_key(|c| c.time);
+
+    if candles.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "No chart candles available for '{symbol}'"
+        )));
+    }
+
+    let last = &candles[candles.len() - 1];
+    let latest_price = last.close;
+    let baseline = if candles.len() >= 2 {
+        candles[candles.len() - 2].close
+    } else {
+        last.open
+    };
+    let change = latest_price - baseline;
+    let change_percent = if baseline > 0.0 {
+        (change / baseline) * 100.0
+    } else {
+        0.0
+    };
+
+    let mut period_high = f64::NEG_INFINITY;
+    let mut period_low = f64::INFINITY;
+    for c in &candles {
+        if c.high > period_high {
+            period_high = c.high;
+        }
+        if c.low < period_low {
+            period_low = c.low;
+        }
+    }
+
+    Ok(MarketChartResult {
+        symbol,
+        resolved_symbol,
+        asset_type,
+        exchange,
+        currency,
+        range: "ALL".to_string(),
+        interval,
+        source,
+        latest_price,
+        change,
+        change_percent,
+        period_high,
+        period_low,
+        candles,
+        fetched_at: Utc::now(),
+    })
+}
+
+async fn fetch_binance_klines(
+    http: &reqwest::Client,
+    symbol: &str,
+    interval: &str,
+) -> Result<MarketChartResult, AppError> {
+    let base = normalize_binance_base(symbol);
+    let pair = format!("{base}USDT");
+    let (binance_iv, limit, max_batches) = binance_params_for_interval(interval);
+
+    let mut candles: Vec<OhlcvCandle> = Vec::with_capacity(limit * max_batches);
+    let mut end_time_ms: Option<i64> = None;
+
+    for batch_idx in 0..max_batches {
+        let url = match end_time_ms {
+            Some(et) => format!(
+                "{BINANCE_DATA_BASE_URL}/api/v3/klines?symbol={}&interval={binance_iv}&limit={limit}&endTime={et}",
+                urlencoding_simple(&pair)
+            ),
+            None => format!(
+                "{BINANCE_DATA_BASE_URL}/api/v3/klines?symbol={}&interval={binance_iv}&limit={limit}",
+                urlencoding_simple(&pair)
+            ),
+        };
+
+        let resp = http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?;
+
+        if !resp.status().is_success() {
+            if batch_idx == 0 {
+                return Err(AppError::BadRequest(format!(
+                    "Binance returned status {} for '{pair}'",
+                    resp.status()
+                )));
+            }
+            break;
+        }
+
+        let rows: Vec<Vec<Value>> = resp.json().await.map_err(|e| AppError::Internal(e.into()))?;
+        let row_count = rows.len();
+        if row_count == 0 {
+            break;
+        }
+
+        let mut earliest_open_ms: Option<i64> = None;
+        for row in rows {
+            if row.len() < 6 {
+                continue;
+            }
+            let Some(open_ms) = row[0].as_i64() else {
+                continue;
+            };
+            earliest_open_ms = Some(match earliest_open_ms {
+                Some(prev) => prev.min(open_ms),
+                None => open_ms,
+            });
+
+            let parse_f64 = |v: &Value| -> Option<f64> {
+                v.as_str()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .or_else(|| v.as_f64())
+            };
+
+            let (Some(open), Some(high), Some(low), Some(close)) = (
+                parse_f64(&row[1]),
+                parse_f64(&row[2]),
+                parse_f64(&row[3]),
+                parse_f64(&row[4]),
+            ) else {
+                continue;
+            };
+            let volume = parse_f64(&row[5]).unwrap_or(0.0);
+
+            if open.is_finite() && high.is_finite() && low.is_finite() && close.is_finite() {
+                candles.push(OhlcvCandle {
+                    time: open_ms / 1000,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                });
+            }
+        }
+
+        if row_count < limit {
+            break;
+        }
+        match earliest_open_ms {
+            Some(first_ms) if first_ms > 0 => end_time_ms = Some(first_ms - 1),
+            _ => break,
+        }
+    }
+
+    finalize_chart_result(
+        base,
+        pair,
+        "crypto".to_string(),
+        "BINANCE".to_string(),
+        "USD".to_string(),
+        interval.to_string(),
+        "binance".to_string(),
+        candles,
+    )
+}
+
+async fn fetch_yahoo_chart_once(
+    http: &reqwest::Client,
+    display_symbol: &str,
+    yahoo_symbol: &str,
+    asset_type: &str,
+    yahoo_interval: &str,
+    yahoo_range: &str,
+    display_interval: &str,
+    resample_4h: bool,
+) -> Result<MarketChartResult, AppError> {
+    let url = format!(
+        "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={yahoo_interval}&range={yahoo_range}",
+        urlencoding_simple(yahoo_symbol)
+    );
+
+    let resp = http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::BadRequest(format!(
+            "Yahoo Finance returned status {} for '{yahoo_symbol}'",
+            resp.status()
+        )));
+    }
+
+    let body: Value = resp.json().await.map_err(|e| AppError::Internal(e.into()))?;
+    let result = body.pointer("/chart/result/0").ok_or_else(|| {
+        AppError::NotFound(format!(
+            "Failed to fetch chart for '{yahoo_symbol}' from Yahoo Finance"
+        ))
+    })?;
+
+    let meta = result.get("meta");
+    let currency = meta
+        .and_then(|m| m.get("currency"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("USD")
+        .to_uppercase();
+    let raw_exchange = meta
+        .and_then(|m| m.get("exchangeName"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let exchange = format_exchange_label(raw_exchange, yahoo_symbol);
+
+    let timestamps = result
+        .get("timestamp")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let quote = result.pointer("/indicators/quote/0");
+    let opens = quote.and_then(|q| q.get("open")).and_then(|v| v.as_array());
+    let highs = quote.and_then(|q| q.get("high")).and_then(|v| v.as_array());
+    let lows = quote.and_then(|q| q.get("low")).and_then(|v| v.as_array());
+    let closes = quote.and_then(|q| q.get("close")).and_then(|v| v.as_array());
+    let volumes = quote
+        .and_then(|q| q.get("volume"))
+        .and_then(|v| v.as_array());
+
+    let mut candles = Vec::with_capacity(timestamps.len());
+    for (idx, ts_val) in timestamps.iter().enumerate() {
+        let Some(ts) = ts_val.as_i64() else {
+            continue;
+        };
+        let get_f64 = |arr: Option<&Vec<Value>>| -> Option<f64> {
+            arr.and_then(|a| a.get(idx)).and_then(|v| v.as_f64())
+        };
+
+        let Some(close) = get_f64(closes) else {
+            continue;
+        };
+        let open = get_f64(opens).unwrap_or(close);
+        let high = get_f64(highs).unwrap_or(open.max(close));
+        let low = get_f64(lows).unwrap_or(open.min(close));
+        let volume = get_f64(volumes).unwrap_or(0.0);
+
+        if open.is_finite() && high.is_finite() && low.is_finite() && close.is_finite() {
+            candles.push(OhlcvCandle {
+                time: ts,
+                open,
+                high,
+                low,
+                close,
+                volume,
+            });
+        }
+    }
+
+    if resample_4h {
+        candles.sort_by_key(|c| c.time);
+        candles.dedup_by_key(|c| c.time);
+        candles = resample_candles_4h(candles);
+    }
+
+    finalize_chart_result(
+        display_symbol.to_uppercase(),
+        yahoo_symbol.to_uppercase(),
+        asset_type.to_string(),
+        exchange,
+        currency,
+        display_interval.to_string(),
+        "yahoo".to_string(),
+        candles,
+    )
+}
+
+async fn fetch_market_chart_uncached(
+    http: &reqwest::Client,
+    symbol: &str,
+    asset_type: &str,
+    interval: &str,
+) -> Result<MarketChartResult, AppError> {
+    let sym_upper = symbol.trim().to_uppercase();
+    let ty = asset_type.trim().to_lowercase();
+
+    if ty == "crypto" {
+        if let Ok(chart) = fetch_binance_klines(http, &sym_upper, interval).await {
+            return Ok(chart);
+        }
+
+        let base = normalize_binance_base(&sym_upper);
+        let yahoo_sym = format!("{base}-USD");
+        let (yahoo_iv, yahoo_range, display_iv, resample_4h) = yahoo_params_for_interval(interval);
+        return fetch_yahoo_chart_once(
+            http,
+            &base,
+            &yahoo_sym,
+            "crypto",
+            yahoo_iv,
+            yahoo_range,
+            display_iv,
+            resample_4h,
+        )
+        .await;
+    }
+
+    let (yahoo_iv, yahoo_range, display_iv, resample_4h) = yahoo_params_for_interval(interval);
+    fetch_yahoo_chart_once(
+        http,
+        &sym_upper,
+        &sym_upper,
+        "stock",
+        yahoo_iv,
+        yahoo_range,
+        display_iv,
+        resample_4h,
+    )
+    .await
+}
+
+async fn get_market_chart(
+    State(state): State<AppState>,
+    Path(symbol): Path<String>,
+    Query(query): Query<ChartQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let sym_clean = symbol.trim().to_uppercase();
+    if sym_clean.is_empty() {
+        return Err(AppError::BadRequest("Symbol is required".to_string()));
+    }
+
+    let asset_type = query
+        .asset_type
+        .as_deref()
+        .unwrap_or("stock")
+        .trim()
+        .to_lowercase();
+    let normalized_type = if asset_type == "crypto" {
+        "crypto".to_string()
+    } else {
+        "stock".to_string()
+    };
+
+    let interval = normalize_chart_interval(query.interval.as_deref());
+    let ttl = chart_cache_ttl(interval);
+    let cache_key = format!("chart:v4:{normalized_type}:{sym_clean}:{interval}");
+
+    let mut redis = state.redis.clone();
+    let http = state.http.clone();
+    let sym_clone = sym_clean.clone();
+    let ty_clone = normalized_type.clone();
+
+    let chart = get_or_set_cache(&mut redis, &cache_key, ttl, || async move {
+        fetch_market_chart_uncached(&http, &sym_clone, &ty_clone, interval).await
+    })
+    .await?;
+
+    Ok((StatusCode::OK, Json(json!({ "chart": chart }))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_http() -> reqwest::Client {
+        reqwest::Client::builder()
+            .user_agent("backend-ledger-rs/0.1")
+            .build()
+            .expect("client")
+    }
+
+    #[test]
+    fn test_symbol_and_exchange_normalization() {
+        assert_eq!(normalize_binance_base("btc"), "BTC");
+        assert_eq!(normalize_binance_base("BTCUSDT"), "BTC");
+        assert_eq!(normalize_binance_base("eth-usd"), "ETH");
+        assert_eq!(format_exchange_label("JKT", "BBCA.JK"), "IDX");
+        assert_eq!(format_exchange_label("NMS", "AAPL"), "NASDAQ");
+        assert_eq!(normalize_chart_interval(Some("1m")), "1m");
+        assert_eq!(normalize_chart_interval(Some("1M")), "1mo");
+        assert_eq!(normalize_chart_interval(Some("1mo")), "1mo");
+        assert_eq!(normalize_chart_interval(Some("1j")), "1h");
+        assert_eq!(normalize_chart_interval(Some("4j")), "4h");
+        assert_eq!(normalize_chart_interval(Some("1D")), "1d");
+        assert_eq!(normalize_chart_interval(Some("1W")), "1w");
+    }
+
+    #[tokio::test]
+    async fn live_test_binance_btc_chart() {
+        let http = test_http();
+        // Daily (1D) full history
+        let chart_1d = fetch_market_chart_uncached(&http, "BTC", "crypto", "1d")
+            .await
+            .expect("Binance BTC 1d chart should succeed");
+        assert_eq!(chart_1d.source, "binance");
+        assert_eq!(chart_1d.exchange, "BINANCE");
+        assert_eq!(chart_1d.range, "ALL");
+        assert_eq!(chart_1d.interval, "1d");
+        assert!(chart_1d.candles.len() >= 365);
+
+        // Monthly (1M / 1mo) full history
+        let chart_1mo = fetch_market_chart_uncached(&http, "BTC", "crypto", "1mo")
+            .await
+            .expect("Binance BTC 1mo chart should succeed");
+        assert_eq!(chart_1mo.interval, "1mo");
+        assert!(chart_1mo.candles.len() >= 24);
+    }
+
+    #[tokio::test]
+    async fn live_test_idx_bbca_chart() {
+        let http = test_http();
+        // Daily max history + Monthly max history + Resampled 4h
+        let chart_1d = fetch_market_chart_uncached(&http, "BBCA.JK", "stock", "1d")
+            .await
+            .expect("IDX BBCA.JK 1d max chart should succeed");
+        assert_eq!(chart_1d.source, "yahoo");
+        assert_eq!(chart_1d.exchange, "IDX");
+        assert_eq!(chart_1d.currency, "IDR");
+        assert!(chart_1d.candles.len() >= 200);
+
+        let chart_1mo = fetch_market_chart_uncached(&http, "BBCA.JK", "stock", "1mo")
+            .await
+            .expect("IDX BBCA.JK 1mo max chart should succeed");
+        assert_eq!(chart_1mo.interval, "1mo");
+        assert!(chart_1mo.candles.len() >= 24);
+
+        let chart_4h = fetch_market_chart_uncached(&http, "BBCA.JK", "stock", "4h")
+            .await
+            .expect("IDX BBCA.JK 4h chart should succeed");
+        assert_eq!(chart_4h.interval, "4h");
+        assert!(chart_4h.candles.len() >= 10);
+    }
+
+    #[tokio::test]
+    async fn live_test_us_aapl_chart() {
+        let http = test_http();
+        let chart_1h = fetch_market_chart_uncached(&http, "AAPL", "stock", "1h")
+            .await
+            .expect("US AAPL 1h chart should succeed");
+        assert_eq!(chart_1h.source, "yahoo");
+        assert_eq!(chart_1h.exchange, "NASDAQ");
+        assert_eq!(chart_1h.currency, "USD");
+        assert_eq!(chart_1h.interval, "1h");
+        assert!(chart_1h.candles.len() >= 100);
+
+        let chart_1m = fetch_market_chart_uncached(&http, "AAPL", "stock", "1m")
+            .await
+            .expect("US AAPL 1m chart should succeed");
+        assert_eq!(chart_1m.interval, "1m");
+        assert!(chart_1m.candles.len() >= 10);
+    }
 }
