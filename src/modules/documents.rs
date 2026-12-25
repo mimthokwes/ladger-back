@@ -39,7 +39,12 @@ pub struct ListDocumentsQuery {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", post(upload_document).get(list_documents))
-        .route("/{id}", get(get_document).delete(delete_document))
+        .route(
+            "/{id}",
+            get(get_document)
+                .patch(update_document)
+                .delete(delete_document),
+        )
         .route("/{id}/download", get(download_document))
         .layer(DefaultBodyLimit::max(MAX_FILE_SIZE_BYTES + 1024 * 1024))
 }
@@ -313,7 +318,7 @@ async fn delete_document(
     }
 
     let (password_hash,): (String,) =
-        sqlx::query_as("SELECT password FROM users WHERE id = ? LIMIT 1")
+        sqlx::query_as("SELECT password_hash FROM users WHERE id = ? LIMIT 1")
             .bind(auth.user_id)
             .fetch_optional(&state.db)
             .await
@@ -348,4 +353,75 @@ async fn delete_document(
         StatusCode::OK,
         Json(json!({ "message": "Document deleted", "document": doc })),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDocumentRequest {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<DocumentCategory>,
+}
+
+async fn update_document(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    AxumPath(id): AxumPath<i32>,
+    Json(payload): Json<UpdateDocumentRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let doc: Document =
+        sqlx::query_as("SELECT * FROM documents WHERE id = ? AND user_id = ? LIMIT 1")
+            .bind(id)
+            .bind(auth.user_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?
+            .ok_or_else(|| AppError::NotFound("Document not found".to_string()))?;
+
+    let new_title = match payload.title {
+        Some(t) => {
+            let trimmed = t.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(AppError::BadRequest("Title is required".to_string()));
+            }
+            trimmed
+        }
+        None => doc.title,
+    };
+
+    let new_description = match payload.description {
+        Some(d) => {
+            let trimmed = d.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => doc.description,
+    };
+
+    let new_category = payload.category.unwrap_or(doc.category);
+
+    sqlx::query(
+        "UPDATE documents SET title = ?, description = ?, category = ? WHERE id = ? AND user_id = ?",
+    )
+    .bind(&new_title)
+    .bind(&new_description)
+    .bind(new_category)
+    .bind(id)
+    .bind(auth.user_id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| AppError::Internal(e.into()))?;
+
+    let updated: Document =
+        sqlx::query_as("SELECT * FROM documents WHERE id = ? AND user_id = ? LIMIT 1")
+            .bind(id)
+            .bind(auth.user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?;
+
+    Ok((StatusCode::OK, Json(json!({ "document": updated }))))
 }
