@@ -11,6 +11,9 @@ pub struct AppConfig {
     #[allow(dead_code)]
     pub google_client_id: Option<String>,
     pub logo_dev_publishable_key: Option<String>,
+    pub vapid_public_key: Option<String>,
+    pub vapid_private_key: Option<String>,
+    pub vapid_subject: Option<String>,
 }
 
 impl AppConfig {
@@ -27,6 +30,9 @@ impl AppConfig {
         let storage_encryption_key = env::var("STORAGE_ENCRYPTION_KEY").ok();
         let google_client_id = env::var("GOOGLE_CLIENT_ID").ok();
         let logo_dev_publishable_key = env::var("LOGO_DEV_PUBLISHABLE_KEY").ok();
+        let vapid_public_key = env::var("VAPID_PUBLIC_KEY").ok().filter(|s| !s.trim().is_empty());
+        let vapid_private_key = env::var("VAPID_PRIVATE_KEY").ok().filter(|s| !s.trim().is_empty());
+        let vapid_subject = env::var("VAPID_SUBJECT").ok().filter(|s| !s.trim().is_empty());
 
         Ok(Self {
             port,
@@ -37,6 +43,9 @@ impl AppConfig {
             storage_encryption_key,
             google_client_id,
             logo_dev_publishable_key,
+            vapid_public_key,
+            vapid_private_key,
+            vapid_subject,
         })
     }
 }

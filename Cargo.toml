@@ -43,3 +43,6 @@ tokio-cron-scheduler = "0.13"
 # Validation
 validator = { version = "0.20", features = ["derive"] }
 time = "0.3"
+
+# Web Push (pure-Rust VAPID + ECE encryption, sent via reqwest)
+web-push = { version = "0.11", default-features = false }

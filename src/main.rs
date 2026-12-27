@@ -90,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
     if let Err(err) = jobs::wealth_snapshot::schedule_wealth_snapshot_job(db_pool).await {
         tracing::warn!("Failed to start wealth snapshot cron scheduler: {err:?}");
     }
+    jobs::price_alert_watcher::spawn_price_alert_watcher(state.clone());
 
     let app = Router::new()
         .route("/api/ping", get(root_health))
@@ -100,6 +101,8 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/currency", modules::currency::router())
         .nest("/api/documents", modules::documents::router())
         .nest("/api/health", modules::health::router())
+        .nest("/api/push", modules::notifications::push_router())
+        .nest("/api/alerts", modules::notifications::alerts_router())
         .with_state(state)
         .layer(cors)
         .layer(middleware::from_fn(middlewares::logger::http_logger));

@@ -1,6 +1,10 @@
 # Multi-stage Dockerfile for linux/arm64 (Armbian STB) & linux/amd64
 FROM rust:1.92-slim-bookworm AS builder
 
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends pkg-config libssl-dev && \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Cache dependencies first
@@ -21,7 +25,7 @@ RUN touch src/main.rs && \
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates tzdata && \
+    apt-get install -y --no-install-recommends ca-certificates tzdata libssl3 && \
     rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 10001 appuser

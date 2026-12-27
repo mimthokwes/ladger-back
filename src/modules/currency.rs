@@ -681,6 +681,105 @@ pub async fn get_live_price_idr(
     None
 }
 
+/// Fetch live asset price in the requested target currency (`"USD"` or `"IDR"`),
+/// using short-TTL Redis caching so background price alert watchers do not hit rate limits.
+pub async fn get_live_price(
+    state: &AppState,
+    symbol: &str,
+    inst_type: &str,
+    target_currency: &str,
+) -> Option<f64> {
+    let cur = target_currency.trim().to_uppercase();
+    if cur == "IDR" {
+        return get_live_price_idr(state, symbol, inst_type).await;
+    }
+
+    let sym_upper = symbol.trim().to_uppercase();
+    let ty = inst_type.trim().to_lowercase();
+
+    if ty == "crypto" {
+        let cur_lower = cur.to_lowercase();
+        let cache_key = format!("price:alert:crypto:{sym_upper}:{cur_lower}");
+        let mut redis = state.redis.clone();
+        let http = state.http.clone();
+        let sym_clone = sym_upper.clone();
+        let cur_clone = cur_lower.clone();
+
+        // Prefer Binance data-api for alert polling (higher rate limit), fallback to CoinGecko
+        let symbols = fetch_crypto_symbols_list(state).await.unwrap_or_default();
+        let coin_id = symbols
+            .iter()
+            .find(|s| s.symbol == sym_upper)
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| symbol.trim().to_lowercase());
+
+        let res = get_or_set_cache(&mut redis, &cache_key, 30, || async move {
+            if let Some(binance) = fetch_binance_fallback(&http, &sym_clone, &cur_clone).await {
+                return Ok(binance);
+            }
+            let url = format!(
+                "https://api.coingecko.com/api/v3/simple/price?ids={coin_id}&vs_currencies={cur_clone}&include_24hr_change=true"
+            );
+            if let Ok(resp) = http.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(map) = resp.json::<HashMap<String, HashMap<String, f64>>>().await
+                && let Some(entry) = map.get(&coin_id)
+                && let Some(&p) = entry.get(&cur_clone)
+            {
+                let change_key = format!("{cur_clone}_24h_change");
+                let change = entry.get(&change_key).copied();
+                return Ok(CryptoPriceResult {
+                    symbol: sym_clone,
+                    price: p,
+                    change_24h: change,
+                    change_percent_24h: change,
+                    currency: cur_clone.to_uppercase(),
+                    source: "coingecko".to_string(),
+                    fetched_at: Utc::now(),
+                });
+            }
+            Err(AppError::BadRequest("Failed to fetch crypto price".to_string()))
+        })
+        .await;
+
+        return res.ok().map(|r| r.price);
+    }
+
+    if ty == "stock" {
+        let cache_key = format!("price:stock:{sym_upper}");
+        let mut redis = state.redis.clone();
+        let http = state.http.clone();
+        let logo_key = state.config.logo_dev_publishable_key.clone();
+        let sym_clone = sym_upper.clone();
+
+        let res = get_or_set_cache(&mut redis, &cache_key, PRICE_CACHE_TTL_SECS, || async move {
+            yahoo_quote(&http, &sym_clone, logo_key.as_deref()).await
+        })
+        .await;
+
+        if let Ok(quote) = res {
+            if quote.currency.eq_ignore_ascii_case(&cur) {
+                return Some(quote.price);
+            }
+            let rate_key = format!("currency:rate:{}:{cur}", quote.currency.to_uppercase());
+            let mut redis2 = state.redis.clone();
+            let http2 = state.http.clone();
+            let pair = format!("{}{cur}=X", quote.currency.to_uppercase());
+            if let Ok(rate) = get_or_set_cache(&mut redis2, &rate_key, 3600, || async move {
+                let q = yahoo_quote(&http2, &pair, None).await?;
+                Ok(q.price)
+            })
+            .await
+            {
+                return Some(quote.price * rate);
+            }
+            return Some(quote.price);
+        }
+    }
+
+    None
+}
+
 fn normalize_chart_interval(raw: Option<&str>) -> &'static str {
     let trimmed = raw.unwrap_or("1d").trim();
     // Preserve case distinction: "1M" = 1 month, "1m" = 1 minute
