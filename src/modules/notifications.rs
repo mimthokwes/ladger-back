@@ -228,8 +228,9 @@ fn normalize_condition(raw: &str) -> Result<String, AppError> {
     match raw.trim().to_lowercase().as_str() {
         "cross_above" | "above" => Ok("cross_above".to_string()),
         "cross_below" | "below" => Ok("cross_below".to_string()),
+        "cross" => Ok("cross".to_string()),
         _ => Err(AppError::BadRequest(
-            "conditionType must be 'cross_above' or 'cross_below'".to_string(),
+            "conditionType must be 'cross_above', 'cross_below', or 'cross'".to_string(),
         )),
     }
 }

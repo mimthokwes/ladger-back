@@ -103,6 +103,10 @@ pub async fn run_price_alert_cycle(state: &AppState) -> anyhow::Result<()> {
         let crossed = match alert.condition_type.as_str() {
             "cross_above" => prev < target_price && current_price >= target_price,
             "cross_below" => prev > target_price && current_price <= target_price,
+            "cross" => {
+                (prev < target_price && current_price >= target_price)
+                    || (prev > target_price && current_price <= target_price)
+            }
             _ => false,
         };
 
@@ -121,10 +125,10 @@ pub async fn run_price_alert_cycle(state: &AppState) -> anyhow::Result<()> {
 
         let target_fmt = format_alert_price(target_price, &alert.currency);
         let current_fmt = format_alert_price(current_price, &alert.currency);
-        let direction_label = if alert.condition_type == "cross_above" {
-            "naik melewati"
-        } else {
-            "turun menyentuh"
+        let direction_label = match alert.condition_type.as_str() {
+            "cross_above" => "rose above",
+            "cross_below" => "dropped below",
+            _ => "crossed",
         };
 
         let payload = WebPushPayload {
